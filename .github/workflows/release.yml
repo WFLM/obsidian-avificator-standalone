@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The token could change the repository; packages have no use for it.
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+
+      - name: Check that the tag matches the manifest version
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          version="$(node -p "require('./manifest.json').version")"
+          if [ "$tag" != "$version" ]; then
+            echo "Tag $tag doesn't match manifest version $version"
+            exit 1
+          fi
+
+      - name: Test and build
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+
+      - name: Attest the build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            main.js
+            styles.css
+
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          options=(--draft)
+          # 0.1.0-beta.1 and the like.
+          if [[ "$tag" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$tag" --title "$tag" "${options[@]}" main.js manifest.json styles.css THIRD_PARTY_NOTICES.md

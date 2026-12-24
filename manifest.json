@@ -1,0 +1,10 @@
+{
+  "id": "avificator-standalone",
+  "name": "AVIFicator Standalone",
+  "version": "0.1.0",
+  "minAppVersion": "1.13.0",
+  "description": "Convert images you add to notes to AVIF on desktop and mobile without installing anything else, and rename them using a template based on the note title and date.",
+  "author": "WFLM",
+  "authorUrl": "https://github.com/wflm",
+  "isDesktopOnly": false
+}
