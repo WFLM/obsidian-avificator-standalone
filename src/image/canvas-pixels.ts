@@ -136,7 +136,7 @@ async function readBitmap(bitmap: ImageBitmap, isOpaque: boolean): Promise<RgbaI
     const context = canvas.getContext("2d", {
       colorSpace: "srgb",
       willReadFrequently: true,
-    }) as Context | null;
+    });
     if (!context) throw new Error("Canvas is not available");
     const data = new Uint8ClampedArray(width * height * 4);
     let hasDrawn = false;

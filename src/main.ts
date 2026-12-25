@@ -123,8 +123,8 @@ interface DroppedImage {
 
 // The CodeMirror view in Obsidian's Editor. It has the whole note, even while a
 // table cell is edited.
-function codeMirrorOf(editor: Editor | undefined): EditorView | undefined {
-  return (editor as (Editor & { cm?: EditorView }) | undefined)?.cm;
+function codeMirrorOf(editor: (Editor & { cm?: EditorView }) | undefined): EditorView | undefined {
+  return editor?.cm;
 }
 
 // Obsidian's Editor can't map screen coordinates to text, but CodeMirror can. As

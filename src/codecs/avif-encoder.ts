@@ -1,4 +1,3 @@
-/// <reference path="../../node_modules/@jsquash/avif/emscripten-types.d.ts" />
 import avifEncoderFactory from "@jsquash/avif/codec/enc/avif_enc.js";
 import { defaultOptions } from "@jsquash/avif/meta.js";
 import { colourBoxes } from "../image/boxes";

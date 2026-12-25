@@ -10,8 +10,7 @@ const MAX_MEMORY_BYTES = 2 ** 31;
 export function unpackModule(packed: string): Uint8Array<ArrayBuffer> {
   // One byte per character, which fflate calls Latin-1.
   const bytes = strToU8(atob(packed), true);
-  // fflate allocates a plain ArrayBuffer for the output.
-  return inflateSync(bytes) as Uint8Array<ArrayBuffer>;
+  return inflateSync(bytes);
 }
 
 // Growing in steps, as the modules do themselves, makes WebKit copy all of the

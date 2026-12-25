@@ -6,7 +6,7 @@
     "noEmit": false,
     "outDir": ".test-dist",
     "rootDir": "src",
-    "types": ["node"]
+    "types": ["node", "@jsquash/avif/emscripten-types"]
   },
   "exclude": []
 }
