@@ -58,13 +58,12 @@ The plugin requires Obsidian 1.13.0 or newer. On iPhones and iPads, converting
 PNG, JPEG, WEBP, GIF, and BMP images also requires iOS or iPadOS 17.2 or newer;
 on older versions these images are only renamed.
 
-The plugin isn't in Obsidian's community directory yet. You can install it with
-the [BRAT](https://github.com/TfTHacker/obsidian42-brat) plugin, on phones too:
-choose **Add beta plugin** and enter `WFLM/obsidian-avificator-standalone`.
+In Obsidian, open **Settings → Community plugins → Browse**, search for
+**AVIFicator Standalone**, then install and enable it.
 
 To install it manually, download `main.js`, `manifest.json`, and `styles.css`
-from the newest
-[release](https://github.com/WFLM/obsidian-avificator-standalone/releases)
+from the
+[latest release](https://github.com/WFLM/obsidian-avificator-standalone/releases/latest)
 into `.obsidian/plugins/avificator-standalone/` in your vault. Then enable
 **AVIFicator Standalone** under **Settings → Community plugins**.
 
