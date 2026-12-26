@@ -2,9 +2,10 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { brotliCompressSync, constants, deflateSync } from "node:zlib";
 import UTIF from "utif2";
-import { box, bytes, fixture, int32, pngChunk, PNG_SIGNATURE, zeros } from "../test-files";
+import { box, bytes, fixture, int32, jpeg, png, pngChunk, segment, zeros } from "../test-files";
 import { textAt } from "./bytes";
 import type { ConvertibleFormat } from "./formats";
+import { markAsNotSrgb } from "./exif";
 import { readMetadata, withoutTurn } from "./metadata";
 
 // An EXIF block with only the orientation, in either byte order.
@@ -16,14 +17,6 @@ const XMP = "<x:xmpmeta xmlns:x='adobe:ns:meta/'/>";
 const XMP_NAMESPACE = "http://ns.adobe.com/xap/1.0/\0";
 
 const text = (data: Uint8Array | null) => data && new TextDecoder().decode(data);
-const segment = (marker: number, ...content: Parameters<typeof bytes>) => {
-  const data = bytes(...content);
-  return bytes([0xff, marker], int32(data.length + 2).slice(2), data);
-};
-const jpeg = (...segments: Uint8Array[]) =>
-  bytes([0xff, 0xd8], ...segments, [0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9]);
-const png = (...chunks: Uint8Array[]) =>
-  bytes(PNG_SIGNATURE, pngChunk("IHDR", zeros(13)), ...chunks, pngChunk("IEND"));
 
 for (const [name, format] of [
   ["metadata.jpg", "JPEG"],
@@ -156,17 +149,16 @@ void test("reads an orientation stored as a longer number", async () => {
   assert.deepEqual(exif, block(1));
 });
 
-// The colours are converted to sRGB. Some viewers go by this if there is no
-// colour profile.
-void test("says in the EXIF that the colours are sRGB", async () => {
-  const file = littleTiff(
+const adobeRgbExif = () =>
+  littleTiff(
     [[34665, 4, 1, 26]],
-    // The directory with the colour space and a pointer to the one that says
-    // "R03", for Adobe RGB.
+    // The directory with the colour space, a pointer to the one that says "R03",
+    // for Adobe RGB, and the sharpness.
     bytes(
-      [2, 0],
+      [3, 0],
       [0x01, 0xa0, 3, 0, 1, 0, 0, 0, 0xff, 0xff, 0, 0],
-      [0x05, 0xa0, 4, 0, 1, 0, 0, 0, 56, 0, 0, 0],
+      [0x05, 0xa0, 4, 0, 1, 0, 0, 0, 68, 0, 0, 0],
+      [0x0a, 0xa4, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0],
       zeros(4),
       [1, 0],
       [1, 0, 2, 0, 4, 0, 0, 0],
@@ -174,12 +166,47 @@ void test("says in the EXIF that the colours are sRGB", async () => {
       zeros(4)
     )
   );
+
+// The colours are converted to sRGB. Some viewers go by this if there is no
+// colour profile.
+void test("says in the EXIF that the colours are sRGB", async () => {
+  const file = adobeRgbExif();
   const { exif } = await readMetadata(jpeg(segment(0xe1, "Exif\0\0", file)), "JPEG");
   const [main] = UTIF.decode((exif ?? file).slice().buffer) as unknown as {
     exifIFD: Record<string, unknown>;
   }[];
   assert.deepEqual(main?.exifIFD.t40961, [1]);
   assert.equal(Buffer.from(exif ?? []).toString("latin1").includes("R98\0"), true);
+});
+
+// "R98" is for sRGB, and there is none for Display P3.
+void test("names no other colour space in the EXIF of an image in Display P3", async () => {
+  const { exif } = await readMetadata(jpeg(segment(0xe1, "Exif\0\0", adobeRgbExif())), "JPEG");
+  assert.ok(exif);
+  const { length } = exif;
+  markAsNotSrgb(exif);
+  const [main] = UTIF.decode(exif.slice().buffer) as unknown as { exifIFD: Record<string, unknown> }[];
+  const tags = Object.entries(main?.exifIFD ?? {}).filter(([key]) => /^t\d+$/.test(key));
+  assert.deepEqual(tags, [["t40961", [65535]], ["t41994", [2]]]);
+  assert.equal(exif.length, length);
+  // After the entries that are left: no next directory.
+  assert.deepEqual([...exif.subarray(52, 56)], [0, 0, 0, 0]);
+});
+
+// The app would hang meanwhile.
+void test("reads EXIF directories that refer to each other only once", async () => {
+  const count = 16_000;
+  for (const tag of [34665, 40965]) {
+    // All of them refer to the directory that they are in.
+    const entries = Array.from({ length: count }, () => [tag, 4, 1, 8] as [number, number, number, number]);
+    const exif = littleTiff([[34665, 4, 1, 8], ...entries], bytes(""));
+    const start = performance.now();
+    const found = await readMetadata(png(pngChunk("eXIf", [...exif])), "PNG");
+    assert.ok(found.exif);
+    markAsNotSrgb(found.exif);
+    await readMetadata(exif, "TIFF");
+    assert.ok(performance.now() - start < 1000, `${tag}`);
+  }
 });
 
 void test("takes the first usable of several EXIF blocks", async (context) => {
@@ -311,6 +338,30 @@ void test("gives up on metadata that would fill the memory", async (context) => 
   const { exif, xmp } = await readMetadata(file, "PNG");
   assert.deepEqual([exif, xmp], [exifBlock(1), null]);
   assert.equal(warn.mock.callCount(), 1);
+});
+
+// The app would hang meanwhile.
+void test("gives up on a file with too much compressed metadata", async (context) => {
+  const warn = context.mock.method(console, "warn", () => {});
+  const many = (damaged: Uint8Array) => Array.from({ length: 1000 }, () => damaged);
+  const text = (name: string) => pngChunk("iTXt", [...bytes(name, [0, 1, 0, 0, 0], "damaged")]);
+  for (const [file, format] of [
+    [bytes(box("JXL ", "\r\n\x87\n"), ...many(box("brob", "xml ", [1, 2, 3])), box("Exif", exifBlock(1))), "JXL"],
+    [png(...many(text("XML:com.adobe.xmp")), pngChunk("eXIf", [...exifBlock(1)])), "PNG"],
+  ] as const) {
+    warn.mock.resetCalls();
+    assert.deepEqual((await readMetadata(file, format)).exif, exifBlock(1));
+    assert.ok(warn.mock.callCount() <= 10, format);
+  }
+  // Each of them would join the long part again.
+  warn.mock.resetCalls();
+  const note = segment(0xe1, XMP_NAMESPACE, `<a xmpNote:HasExtendedXMP="${"A".repeat(32)}"/>`);
+  assert.ok((await readMetadata(jpeg(...many(note)), "JPEG")).xmp);
+  assert.ok(warn.mock.callCount() <= 10);
+  // Texts about other things aren't unpacked, so they don't count.
+  const packed = pngChunk("iTXt", [...bytes("XML:com.adobe.xmp\0", [1, 0, 0, 0], deflateSync(XMP))]);
+  const { xmp } = await readMetadata(png(...many(text("Comment")), packed), "PNG");
+  assert.equal(new TextDecoder().decode(xmp ?? undefined), XMP);
 });
 
 // The app would hang meanwhile.
@@ -553,6 +604,15 @@ void test("puts the values of a TIFF at even offsets, as EXIF requires", async (
   assert.ok(exif);
   assert.equal(textAt(exif, 38, 5), "ACME\0");
   assert.equal(textAt(exif, 44, 7), "Camera\0");
+});
+
+// EXIF 3.0 has a type for it, 129, but programs that don't know it drop the whole EXIF.
+void test("marks the text of a TIFF in UTF-8 as ordinary text", async () => {
+  const file = littleTiff([[271, 129, 6, 38], [272, 129, 3, 0x4241]], bytes("Caf\xc3\xa9\0"));
+  const { exif } = await readMetadata(file, "TIFF");
+  assert.ok(exif);
+  const expected = littleTiff([[271, 2, 6, 38], [272, 2, 3, 0x4241]], bytes("Caf\xc3\xa9\0"));
+  assert.deepEqual(exif, expected);
 });
 
 void test("survives damaged TIFF directories", async () => {

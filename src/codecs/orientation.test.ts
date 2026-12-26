@@ -9,7 +9,7 @@ import { applyOrientation } from "./orientation";
 //   5 6
 function stored(): RgbaImage {
   const data = new Uint8ClampedArray([1, 2, 3, 4, 5, 6].flatMap((pixel) => [pixel, pixel, pixel, pixel]));
-  return { data, width: 2, height: 3 };
+  return { data, width: 2, height: 3, colourSpace: "display-p3" };
 }
 
 // The rows from top to bottom, as the EXIF standard defines them.
@@ -28,7 +28,8 @@ const CASES: [number, number[][]][] = [
 
 for (const [orientation, rows] of CASES) {
   void test(`orientation ${orientation}`, () => {
-    const { data, width, height } = applyOrientation(stored(), orientation);
+    const { data, width, height, colourSpace } = applyOrientation(stored(), orientation);
+    assert.equal(colourSpace, "display-p3");
     assert.deepEqual([width, height], [rows[0]?.length, rows.length]);
     assert.deepEqual([...data], rows.flat().flatMap((pixel) => [pixel, pixel, pixel, pixel]));
   });

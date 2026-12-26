@@ -1,8 +1,8 @@
 // Takes the EXIF and XMP out of image files, to add them to the AVIF.
 import { Unzlib } from "fflate";
 import { childBoxes, findTopBox, itemContent, itemList, itemReferences, primaryItem } from "./boxes";
-import { concat, textAt, uintAt, viewOf } from "./bytes";
-import { jpegSegments, pngChunks, webpChunks } from "./chunks";
+import { concat, startsWith, textAt, uintAt, viewOf } from "./bytes";
+import { jpegContents, pngChunks, webpChunks } from "./chunks";
 import { EXIF_PREFIX, adjustExif, startsWithTiffHeader, tiffMetadata } from "./exif";
 import type { ConvertibleFormat } from "./formats";
 
@@ -26,19 +26,28 @@ interface Found extends Partial<ImageMetadata> {
   isIgnored?: boolean;
 }
 
-// Reads one piece of the file.
-type Block = () => Found | Promise<Found>;
+// One piece of the file.
+interface Block {
+  read: () => Found | Promise<Found>;
+  // Whether reading it takes long.
+  isSlow?: boolean;
+}
 
 const JPEG_XMP = "http://ns.adobe.com/xap/1.0/\0";
 const JPEG_XMP_EXTENSION = "http://ns.adobe.com/xmp/extension/\0";
 const APP1 = 0xe1;
 
 const PNG_METADATA = ["eXIf", "tEXt", "zTXt", "iTXt"];
+// ImageMagick, GraphicsMagick, and Exiv2 write whole blocks as text. A zero byte
+// ends the name.
+const PNG_TEXT_NAME = /^(?:Raw profile type (exif|xmp|app1)|XML:com\.adobe\.xmp)\0/i;
 const WEBP_METADATA = ["EXIF", "XMP "];
 
 // More than any program writes. A small file may unpack to much more than the
 // memory can hold.
 const MAX_UNPACKED_BYTES = 16_000_000;
+// Real files have one of each kind; thousands would take minutes.
+const MAX_SLOW_BLOCKS = 10;
 
 // Of several blocks of a kind, takes the first one that can be read.
 export async function readMetadata(
@@ -48,9 +57,11 @@ export async function readMetadata(
   let exif: Uint8Array | null = null;
   let xmp: Uint8Array | null = null;
   let turn: number | null = null;
-  for (const block of blocksOf(data, format)) {
+  let slowCount = 0;
+  for (const { read, isSlow } of blocksOf(data, format)) {
+    if (isSlow && ++slowCount > MAX_SLOW_BLOCKS) continue;
     try {
-      const found = await block();
+      const found = await read();
       if (found.xmp?.length) xmp ??= uprightXmp(found.xmp);
       if (!found.exif?.length) continue;
       const adjusted = adjustExif(found.exif);
@@ -113,18 +124,14 @@ function blocksOf(data: Uint8Array, format: ConvertibleFormat): Iterable<Block> 
     case "WEBP":
       return webpBlocks(data);
     case "HEIC":
-      return [() => heicMetadata(data)];
+      return [{ read: () => heicMetadata(data) }];
     case "TIFF":
-      return [() => tiffMetadata(data)];
+      return [{ read: () => tiffMetadata(data) }];
     case "JXL":
       return jxlBlocks(data);
     default:
       return [];
   }
-}
-
-function startsWith(data: Uint8Array, prefix: string): boolean {
-  return textAt(data, 0, prefix.length) === prefix;
 }
 
 // The content of a JPEG segment for applications.
@@ -135,13 +142,15 @@ function fromSegment(content: Uint8Array): Partial<ImageMetadata> {
 }
 
 function* jpegBlocks(data: Uint8Array): Generator<Block> {
-  const contents = [...jpegSegments(data)]
-    .filter(({ marker }) => marker === APP1)
-    .map(({ start, end }) => data.subarray(start, end));
+  const contents = jpegContents(data, APP1);
   for (const content of contents) {
-    yield () => {
-      const found = fromSegment(content);
-      return found.xmp ? { xmp: withExtension(found.xmp, contents) } : found;
+    yield {
+      // The long part, if there is one, is joined again for each.
+      isSlow: startsWith(content, JPEG_XMP),
+      read: () => {
+        const found = fromSegment(content);
+        return found.xmp ? { xmp: withExtension(found.xmp, contents) } : found;
+      },
     };
   }
 }
@@ -195,19 +204,26 @@ function* pngBlocks(data: Uint8Array): Generator<Block> {
   for (const { type, start, end } of pngChunks(data)) {
     if (!PNG_METADATA.includes(type)) continue;
     const content = data.subarray(start, end);
-    yield () =>
-      type === "eXIf" ? { exif: content } : { ...fromPngText(type, content), isIgnored: true };
+    if (type === "eXIf") {
+      yield { read: () => ({ exif: content }) };
+      continue;
+    }
+    const name = PNG_TEXT_NAME.exec(textAt(content, 0, 80));
+    if (!name) continue;
+    yield {
+      isSlow: type !== "tEXt",
+      read: () => ({ ...fromPngText(type, content, name), isIgnored: true }),
+    };
   }
 }
 
-function fromPngText(type: string, content: Uint8Array): Partial<ImageMetadata> {
-  // The text follows its name, which ends with a zero byte.
-  let start = content.indexOf(0) + 1;
-  const name = textAt(content, 0, Math.min(start - 1, 79));
-  // ImageMagick, GraphicsMagick, and Exiv2 write whole blocks as text.
-  const [, profile] = /^Raw profile type (exif|xmp|app1)$/i.exec(name) ?? [];
-  if (!profile && name !== "XML:com.adobe.xmp") return {};
-
+function fromPngText(
+  type: string,
+  content: Uint8Array,
+  [name, profile]: RegExpExecArray
+): Partial<ImageMetadata> {
+  // The text follows its name.
+  let start = name.length;
   let isCompressed = type === "zTXt";
   if (type === "iTXt") {
     isCompressed = content[start] === 1;
@@ -232,8 +248,8 @@ function fromPngText(type: string, content: Uint8Array): Partial<ImageMetadata> 
 function* webpBlocks(data: Uint8Array): Generator<Block> {
   for (const { type, start, end } of webpChunks(data)) {
     const content = data.subarray(start, end);
-    if (type === "EXIF") yield () => ({ exif: content });
-    if (type === "XMP ") yield () => ({ xmp: content });
+    if (type === "EXIF") yield { read: () => ({ exif: content }) };
+    if (type === "XMP ") yield { read: () => ({ xmp: content }) };
   }
 }
 
@@ -275,14 +291,17 @@ function* jxlBlocks(data: Uint8Array): Generator<Block> {
     const type = isPacked ? textAt(data, box.start, 4) : box.type;
     if (type !== "Exif" && type !== "xml ") continue;
     const content = data.subarray(box.start, box.end);
-    yield async () => {
-      const unpacked = isPacked ? await unpackBrotli(content.subarray(4)) : content;
-      return type === "Exif" ? { exif: afterOffset(unpacked) } : { xmp: unpacked };
+    yield {
+      isSlow: isPacked,
+      read: async () => {
+        const unpacked = isPacked ? await unpackBrotli(content.subarray(4)) : content;
+        return type === "Exif" ? { exif: afterOffset(unpacked) } : { xmp: unpacked };
+      },
     };
   }
 }
 
-function unpackZlib(data: Uint8Array): Uint8Array {
+export function unpackZlib(data: Uint8Array): Uint8Array {
   const PIECE = 16_384;
   const parts: Uint8Array[] = [];
   let length = 0;

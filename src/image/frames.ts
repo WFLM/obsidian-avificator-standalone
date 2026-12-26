@@ -19,7 +19,7 @@ export type MultiFrameKind = "animated" | "pages";
 
 // An animated PNG has an acTL chunk before the image data.
 function isAnimatedPng(data: Uint8Array): boolean {
-  return firstPngChunk(data, ["acTL", "IDAT"]) === "acTL";
+  return firstPngChunk(data, ["acTL", "IDAT"])?.type === "acTL";
 }
 
 function isAnimatedGif(data: Uint8Array): boolean {

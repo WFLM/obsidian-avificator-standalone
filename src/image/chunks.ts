@@ -14,10 +14,10 @@ export function* pngChunks(data: Uint8Array): Generator<Box> {
   }
 }
 
-// The type of the first PNG chunk that has one of these.
-export function firstPngChunk(data: Uint8Array, types: string[]): string | null {
-  for (const { type } of pngChunks(data)) {
-    if (types.includes(type)) return type;
+// The first PNG chunk of one of these types.
+export function firstPngChunk(data: Uint8Array, types: string[]): Box | null {
+  for (const chunk of pngChunks(data)) {
+    if (types.includes(chunk.type)) return chunk;
   }
   return null;
 }
@@ -34,7 +34,7 @@ export function* webpChunks(data: Uint8Array): Generator<Box> {
   }
 }
 
-export interface Segment {
+interface Segment {
   marker: number;
   // The content, without the marker and the length.
   start: number;
@@ -42,7 +42,7 @@ export interface Segment {
 }
 
 // Those before the pixel data.
-export function* jpegSegments(data: Uint8Array): Generator<Segment> {
+function* jpegSegments(data: Uint8Array): Generator<Segment> {
   const START_OF_PIXELS = 0xda;
   const END = 0xd9;
   for (let offset = 2; offset + 4 <= data.length; ) {
@@ -58,6 +58,13 @@ export function* jpegSegments(data: Uint8Array): Generator<Segment> {
     yield { marker, start: offset + 4, end };
     offset = end;
   }
+}
+
+// What the segments with this marker hold.
+export function jpegContents(data: Uint8Array, marker: number): Uint8Array[] {
+  return [...jpegSegments(data)]
+    .filter((segment) => segment.marker === marker)
+    .map(({ start, end }) => data.subarray(start, end));
 }
 
 // Whether each of the images is whole.

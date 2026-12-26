@@ -2,6 +2,7 @@ import type { AvifOptions, RgbaImage } from "../codecs/codec-types";
 import { applyOrientation } from "../codecs/orientation";
 import { addMetadata } from "./avif-metadata";
 import { averageAlpha } from "./canvas-pixels";
+import { markAsNotSrgb } from "./exif";
 import { detectFormat, type ConvertibleFormat } from "./formats";
 import { readMetadata, withoutTurn } from "./metadata";
 import { UnreadableImageError, readPixels, type PixelSources } from "./read-pixels";
@@ -73,11 +74,12 @@ export class Converter {
     }
     if (maxSide !== null) image = await this.steps.resize(image, maxSide);
     // The encoder takes the pixels away.
-    const { width, height } = image;
+    const { width, height, colourSpace } = image;
     const unshowable = `Obsidian can't show an AVIF image of ${width}×${height} pixels`;
     if (Math.max(width, height) > MAX_AVIF_SIDE) throw new UnreadableImageError(unshowable);
     const alpha = averageAlpha(image);
     const encoded = await this.steps.encode(image, { quality, speed });
+    if (metadata.exif && colourSpace !== "srgb") markAsNotSrgb(metadata.exif);
     const avif = stripMetadata ? encoded : addMetadata(encoded, metadata);
     // It is about to replace the original in the note.
     if (!(await this.steps.canShow(avif, { width, height }, alpha))) throw new UnreadableImageError(unshowable);

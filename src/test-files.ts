@@ -15,6 +15,23 @@ export const PNG_SIGNATURE = "\x89PNG\r\n\x1a\n";
 // Length, type, data, and checksum.
 export const pngChunk = (type: string, data = zeros(0)) =>
   bytes(int32(data.length), type, data, zeros(4));
+export const png = (...chunks: Uint8Array[]) =>
+  bytes(PNG_SIGNATURE, pngChunk("IHDR", zeros(13)), ...chunks, pngChunk("IEND"));
+
+export const segment = (marker: number, ...content: Part[]) => {
+  const data = bytes(...content);
+  return bytes([0xff, marker], int32(data.length + 2).slice(2), data);
+};
+export const jpeg = (...segments: Uint8Array[]) =>
+  bytes([0xff, 0xd8], ...segments, [0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9]);
+
+// A WebP.
+export const riff = (...chunks: [string, number[]][]) => {
+  const body = chunks.flatMap(([type, data]) => [
+    ...ascii(type), ...int32(data.length).reverse(), ...data, ...zeros(data.length % 2),
+  ]);
+  return bytes("RIFF", int32(body.length + 4).reverse(), "WEBP", body);
+};
 
 export const box = (type: string, ...content: Part[]) => {
   const data = bytes(...content);

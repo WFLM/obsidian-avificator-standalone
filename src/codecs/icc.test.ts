@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { DISPLAY_P3, convertToSrgb, readProfile, srgbConverter } from "./icc";
+import { DISPLAY_P3, colourConverter, colourSpaceFor, convertColours, readProfile } from "./icc";
 import { ascii, int32 } from "../test-files";
-import { ADOBE_RGB, PRO_PHOTO, SRGB, fixed, gamma, grayProfile, rgbProfile } from "./test-profiles";
+import { ADOBE_RGB, P3, PRO_PHOTO, SRGB, fixed, gamma, grayProfile, rgbProfile } from "./test-profiles";
 
 const SRGB_FORMULA = [
   ...ascii("para"), 0, 0, 0, 0, 0, 3, 0, 0,
@@ -13,7 +13,7 @@ function converted(profile: Uint8Array | typeof DISPLAY_P3, ...pixel: number[]):
   const parsed = profile instanceof Uint8Array ? readProfile(profile, false) : profile;
   assert.ok(parsed);
   const data = new Uint8ClampedArray(pixel);
-  convertToSrgb(data, parsed);
+  convertColours(data, parsed);
   return [...data];
 }
 
@@ -25,23 +25,36 @@ function assertNear(actual: number[], expected: number[]): void {
 }
 
 // Expected values are from ImageMagick with LittleCMS.
-void test("converts Adobe RGB", () => {
+void test("converts Adobe RGB to Display P3", () => {
   const profile = rgbProfile(ADOBE_RGB, gamma(2.19921875));
-  assertNear(converted(profile, 100, 150, 100, 7), [66, 151, 97, 7]);
-  assertNear(converted(profile, 200, 120, 60, 255), [224, 121, 53, 255]);
+  assertNear(converted(profile, 100, 150, 100, 7), [89, 150, 102, 7]);
+  assertNear(converted(profile, 200, 120, 60, 255), [210, 126, 68, 255]);
 });
 
-void test("converts ProPhoto", () => {
+void test("converts ProPhoto to Display P3", () => {
   const profile = rgbProfile(PRO_PHOTO, gamma(1.8));
-  assertNear(converted(profile, 100, 150, 100, 255), [57, 175, 110, 255]);
+  assertNear(converted(profile, 100, 150, 100, 255), [93, 173, 115, 255]);
   assertNear(converted(profile, 128, 128, 128, 255), [146, 146, 146, 255]);
 });
 
-void test("converts Display P3 and keeps grays", () => {
-  assertNear(converted(DISPLAY_P3, 128, 128, 128, 255), [128, 128, 128, 255]);
-  assertNear(converted(DISPLAY_P3, 255, 0, 0, 255), [255, 0, 0, 255]);
-  // By the published matrix from P3 to sRGB.
-  assertNear(converted(DISPLAY_P3, 200, 100, 50, 255), [215, 93, 31, 255]);
+void test("leaves Display P3 as it is", () => {
+  const pixels = [255, 0, 0, 255, 200, 100, 50, 9, 3, 250, 7, 255];
+  assert.deepEqual(converted(DISPLAY_P3, ...pixels), pixels);
+  assert.deepEqual(converted(rgbProfile(P3, SRGB_FORMULA), ...pixels), pixels);
+});
+
+void test("takes Display P3 only for colours that sRGB doesn't have", () => {
+  const spaceOf = (colorants: number[][]) =>
+    colourSpaceFor(readProfile(rgbProfile(colorants, gamma(2.2)), false));
+  for (const colorants of [P3, ADOBE_RGB, PRO_PHOTO]) assert.equal(spaceOf(colorants), "display-p3");
+  assert.equal(spaceOf(SRGB), "srgb");
+  // An ordinary screen, not quite sRGB.
+  assert.equal(
+    spaceOf([[0.4486, 0.2289, 0.0143], [0.3726, 0.7105, 0.0961], [0.143, 0.0606, 0.7145]]),
+    "srgb"
+  );
+  assert.equal(colourSpaceFor(readProfile(grayProfile(gamma(1)), true)), "srgb");
+  assert.equal(colourSpaceFor(null), "srgb");
 });
 
 void test("reads curves given as tables and as formulas", () => {
@@ -85,7 +98,7 @@ void test("reads gray profiles", () => {
   const profile = readProfile(grayProfile(gamma(1)), true);
   assert.ok(profile);
   const data = new Uint8ClampedArray([55, 55, 55, 9]);
-  convertToSrgb(data, profile);
+  convertColours(data, profile);
   // 55 / 255 of the light.
   assertNear([...data], [128, 128, 128, 9]);
 
@@ -93,7 +106,7 @@ void test("reads gray profiles", () => {
   const lightness = readProfile(grayProfile(gamma(1), "Lab "), true);
   assert.ok(lightness);
   const half = new Uint8ClampedArray([128, 128, 128, 255]);
-  convertToSrgb(half, lightness);
+  convertColours(half, lightness);
   assertNear([...half], [119, 119, 119, 255]);
 
   // Gray images may have a profile for colours.
@@ -105,6 +118,6 @@ void test("converts 16-bit samples without losing shades", () => {
   assert.ok(profile);
   const target = new Uint8ClampedArray(8);
   // Between 0 and 257, the first two shades of 8 bits.
-  srgbConverter(profile, 65535)(new Uint16Array([128, 128, 128, 32896]), target, 4);
+  colourConverter(profile, 65535)(new Uint16Array([128, 128, 128, 32896]), target, 4);
   assertNear([...target], [0, 0, 0, 0, 6, 6, 6, 128]);
 });

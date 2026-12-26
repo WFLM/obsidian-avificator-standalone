@@ -1,7 +1,10 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { canShowAvif, copyTile, decodeNative, fittedSize, resizeToFit, tileRects } from "./canvas-pixels";
-import { fixture } from "../test-files";
+import { fixture, png, pngChunk } from "../test-files";
+
+// Its cICP chunk names Display P3.
+const P3_PNG = png(pngChunk("cICP", [12, 13, 0, 1]));
 
 void test("tiles of one size cover the image", () => {
   assert.deepEqual(tileRects(10, 3, 4), [
@@ -54,22 +57,26 @@ function fakeBrowser(
     onRead = () => undefined,
     isDrawn = () => true,
     isLikeBackground = false,
+    knowsP3 = true,
   }: {
     onRead?: (width: number, height: number) => void;
     isDrawn?: (x: number) => boolean;
     isLikeBackground?: boolean;
+    knowsP3?: boolean;
   } = {}
 ) {
   const canvases: { width: number; height: number }[] = [];
   const bitmapOptions: unknown[] = [];
   const fills: string[] = [];
+  const colourSpaces: unknown[] = [];
   let failContext = false;
   class FakeCanvas {
     constructor(public width: number, public height: number) {
       canvases.push(this);
     }
-    getContext() {
+    getContext(_kind: string, { colorSpace }: { colorSpace: string }) {
       if (failContext) return null;
+      colourSpaces.push(colorSpace);
       let pixelAt = (_x: number): Pixel => [0, 0, 0, 0];
       const context = {
         fillStyle: "",
@@ -90,10 +97,11 @@ function fakeBrowser(
             return isLikeBackground ? colourOf(fills[0] ?? "") : [x >> 8, 0, 0, alphaAt(x)];
           };
         },
-        getImageData: (_x: number, _y: number, w: number, h: number) => {
+        getImageData: (...[, , w = 0, h = 0, options]: [number, number, number, number, object]) => {
           onRead(w, h);
           const row = Array.from({ length: w }, (_, x) => pixelAt(x)).flat();
-          return { data: new Uint8ClampedArray(Array.from({ length: h }, () => row).flat()) };
+          const data = new Uint8ClampedArray(Array.from({ length: h }, () => row).flat());
+          return { data, ...(knowsP3 && options) };
         },
       };
       return context;
@@ -105,7 +113,7 @@ function fakeBrowser(
     bitmapOptions.push(options);
     return { width, height, close: () => undefined };
   };
-  return { canvases, bitmapOptions, fills, failContext: () => (failContext = true) };
+  return { canvases, bitmapOptions, colourSpaces, fills, failContext: () => (failContext = true) };
 }
 
 void test("reads all tiles through one canvas and frees it", async () => {
@@ -213,18 +221,60 @@ void test("tells an AVIF that can't be shown", async (context) => {
 });
 
 void test("keeps an image within the size limit as it is", async () => {
-  const image = { data: new Uint8ClampedArray(3 * 4), width: 1, height: 3 };
+  const image = { data: new Uint8ClampedArray(3 * 4), width: 1, height: 3, colourSpace: "srgb" } as const;
   assert.equal(await resizeToFit(image, 3), image);
 });
 
 void test("rejects an opaque image that was shrunk only in part", async () => {
   (globalThis as unknown as Record<string, unknown>).ImageData = class {};
   const image = (alpha: number) => ({
-    data: new Uint8ClampedArray(4 * 4).fill(alpha), width: 4, height: 1,
+    data: new Uint8ClampedArray(4 * 4).fill(alpha), width: 4, height: 1, colourSpace: "srgb" as const,
   });
   fakeBrowser(2, 1, (x) => (x === 0 ? 255 : 0));
   await assert.rejects(resizeToFit(image(255), 2), /nothing was drawn/);
   assert.equal((await resizeToFit(image(128), 2)).width, 2);
+});
+
+void test("reads an image in the colour space it needs", async () => {
+  const { colourSpaces } = fakeBrowser(2, 2);
+  assert.equal((await decodeNative(P3_PNG, "PNG")).colourSpace, "display-p3");
+  assert.equal((await decodeNative(new Uint8Array(1), "PNG")).colourSpace, "srgb");
+  assert.deepEqual(colourSpaces, ["display-p3", "srgb"]);
+});
+
+// Old systems ignore the request. Named wrongly, the colours would be too vivid.
+void test("goes by the colour space the system has used", async () => {
+  fakeBrowser(2, 2, undefined, { knowsP3: false });
+  assert.equal((await decodeNative(P3_PNG, "PNG")).colourSpace, "srgb");
+});
+
+void test("keeps the colour space when it shrinks an image", async () => {
+  const given: unknown[] = [];
+  (globalThis as unknown as Record<string, unknown>).ImageData = class {
+    colorSpace: unknown;
+    constructor(...[, , , settings]: unknown[]) {
+      given.push(settings);
+      this.colorSpace = (settings as { colorSpace: unknown }).colorSpace;
+    }
+  };
+  for (const colourSpace of ["display-p3", "srgb"] as const) {
+    const { colourSpaces } = fakeBrowser(2, 1);
+    const data = new Uint8ClampedArray(4 * 4).fill(255);
+    assert.equal((await resizeToFit({ data, width: 4, height: 1, colourSpace }, 2)).colourSpace, colourSpace);
+    assert.deepEqual(given.pop(), { colorSpace: colourSpace });
+    assert.deepEqual(colourSpaces, [colourSpace]);
+  }
+});
+
+// They take the numbers of a decoded photo as they are, and give them back so.
+void test("keeps the colour space of an image that an old system shrinks", async () => {
+  (globalThis as unknown as Record<string, unknown>).ImageData = class {};
+  for (const colourSpace of ["display-p3", "srgb"] as const) {
+    fakeBrowser(2, 1, undefined, { knowsP3: false });
+    const data = new Uint8ClampedArray(4 * 4).fill(255);
+    const small = await resizeToFit({ data, width: 4, height: 1, colourSpace }, 2);
+    assert.equal(small.colourSpace, colourSpace);
+  }
 });
 
 void test("asks the system to turn photos upright", async () => {
@@ -240,7 +290,7 @@ void test("an opaque image stays opaque when it is shrunk", async () => {
     fakeBrowser(2, 1, () => 254);
     const data = new Uint8ClampedArray(4 * 4).fill(255);
     data[7] = sourceAlpha;
-    const { data: small } = await resizeToFit({ data, width: 4, height: 1 }, 2);
+    const { data: small } = await resizeToFit({ data, width: 4, height: 1, colourSpace: "srgb" }, 2);
     return [small[3] ?? 0, small[7] ?? 0];
   };
   assert.deepEqual(await alphas(255), [255, 255]);

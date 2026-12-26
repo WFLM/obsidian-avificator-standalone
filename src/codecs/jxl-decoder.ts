@@ -11,5 +11,5 @@ export async function decodeJxl(data: Uint8Array): Promise<RgbaImage> {
   const image = decoder.decode(data as BufferSource);
   if (!image) throw new Error("JPEG XL decoding failed");
   const { width, height } = image;
-  return { data: image.data, width, height };
+  return { data: image.data, width, height, colourSpace: "srgb" };
 }

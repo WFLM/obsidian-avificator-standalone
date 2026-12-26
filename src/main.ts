@@ -9,6 +9,7 @@ import {
   getLinkpath,
   normalizePath,
   type App,
+  type DataWriteOptions,
   type Editor,
   type MarkdownFileInfo,
   type Stat,
@@ -23,7 +24,7 @@ import { CodecClient } from "./codecs/codec-client";
 import { Converter, type ConversionOptions } from "./image/converter";
 import { dropInsertsAddresses, parseFileUriList, vaultRelativePath } from "./dropped-files";
 import { errorMessage } from "./error-message";
-import { buildFileStem, keepFileStem } from "./file-name";
+import { buildFileStem, isShortFileName, keepFileStem } from "./file-name";
 import { fileNameValues } from "./file-name-values";
 import { canConvert, formatForExtension, type ConvertibleFormat } from "./image/formats";
 import { multiFrameKind, type MultiFrameKind } from "./image/frames";
@@ -73,6 +74,9 @@ const PROGRESS_DELAY_MS = 2_000;
 const INSERT_WINDOW_MS = 10_000;
 const INSERT_WINDOW_MAX_MS = 60_000;
 
+// On Windows, Obsidian can write files at longer paths, but doesn't show the images.
+const MAX_WINDOWS_PATH_LENGTH = 259;
+
 const ORIGINAL_KEPT_FOR_LINKS = "The original was kept: it is still linked.";
 
 // What the notices call the two ways to replace an image.
@@ -98,12 +102,16 @@ const RENAMING: ReplacementText = {
 interface OutputTarget {
   fileName: string;
   vaultPath: string;
+  // Changes the name to a shorter one. Missing if this one is short enough for
+  // every disk.
+  shorten?: () => Promise<void>;
 }
 
 // How to name an image, as set when it was added.
 interface Naming {
   template: string;
   replaceSpaces: boolean;
+  shortFileNames: boolean;
   date: Date;
   // Whether to rename an animated one.
   animatedImageAction: AnimatedImageAction;
@@ -388,8 +396,9 @@ export default class AVIFicatorPlugin extends Plugin {
     // typed, for example, it is 1 for a moment.
     const plan = this.planImage(file.extension);
     const options = this.conversionOptions();
-    const { fileNameTemplate: template, replaceSpaces, animatedImageAction } = this.settings;
-    const naming = { template, replaceSpaces, date, animatedImageAction };
+    const { fileNameTemplate: template, replaceSpaces, shortFileNames, animatedImageAction } =
+      this.settings;
+    const naming = { template, replaceSpaces, shortFileNames, date, animatedImageAction };
     if (!plan || note?.extension !== "md" || this.isAVIFicatorOn()) return;
 
     const queue = this.noteQueues.get(note) ?? new SerialQueue();
@@ -590,7 +599,7 @@ export default class AVIFicatorPlugin extends Plugin {
         rename ? naming : null
       );
       await this.replaceImage(file, sourceNote, original, target, CONVERSION, () =>
-        this.createAvif(file.name, data, format, target.vaultPath, options)
+        this.createAvif(file.name, data, format, target, options)
       );
     } catch (error: unknown) {
       // Turning the plugin off stops a running conversion.
@@ -680,7 +689,7 @@ export default class AVIFicatorPlugin extends Plugin {
     fileName: string,
     data: Uint8Array<ArrayBuffer>,
     format: ConvertibleFormat,
-    vaultPath: string,
+    target: OutputTarget,
     options: ConversionOptions
   ): Promise<TFile> {
     const progress = new ProgressNotice(`Converting ${fileName}…`);
@@ -688,9 +697,26 @@ export default class AVIFicatorPlugin extends Plugin {
       const avif = await this.converter.convert(data, format, options, () =>
         progress.start()
       );
-      return await this.app.vault.createBinary(vaultPath, avif.slice().buffer);
+      return await this.createOutput(target, avif.slice().buffer);
     } finally {
       progress.stop();
+    }
+  }
+
+  private async createOutput(
+    target: OutputTarget,
+    data: ArrayBuffer,
+    options?: DataWriteOptions
+  ): Promise<TFile> {
+    try {
+      return await this.app.vault.createBinary(target.vaultPath, data, options);
+    } catch (error: unknown) {
+      // Each system has its own error for a name too long for the disk. If the
+      // file is there, the reason is another one, such as a full disk.
+      if (!target.shorten || (await this.app.vault.adapter.exists(target.vaultPath))) throw error;
+      console.warn("Trying a shorter file name", { error, vaultPath: target.vaultPath });
+      await target.shorten();
+      return await this.createOutput(target, data, options);
     }
   }
 
@@ -756,7 +782,7 @@ export default class AVIFicatorPlugin extends Plugin {
       await this.replaceImage(file, sourceNote, original, target, RENAMING, async () => {
         const data = await this.readImage(file, original);
         const { ctime, mtime } = file.stat;
-        return this.app.vault.createBinary(target.vaultPath, data, { ctime, mtime });
+        return this.createOutput(target, data, { ctime, mtime });
       });
     } catch (error: unknown) {
       console.error("Image rename failed", {
@@ -766,6 +792,14 @@ export default class AVIFicatorPlugin extends Plugin {
       });
       new Notice(RENAMING.notLinked);
     }
+  }
+
+  // For a new file next to this one.
+  private maxNameLength(file: TFile): number {
+    const { adapter } = this.app.vault;
+    if (!Platform.isWin || !(adapter instanceof FileSystemAdapter)) return Infinity;
+    const folderLength = adapter.getFullPath(file.path).length - file.name.length;
+    return MAX_WINDOWS_PATH_LENGTH - folderLength;
   }
 
   // Without naming, the output keeps the image's own name.
@@ -782,7 +816,12 @@ export default class AVIFicatorPlugin extends Plugin {
         ? buildFileStem(
             naming.template,
             fileNameValues(sourceNote.basename, file.basename, naming.date),
-            { attempt, replaceSpaces: naming.replaceSpaces }
+            {
+              attempt,
+              replaceSpaces: naming.replaceSpaces,
+              isShort: naming.shortFileNames,
+              maxLength: this.maxNameLength(file),
+            }
           )
         : keepFileStem(file.basename, attempt);
       // As the vault saves it: no-break spaces as spaces, letters composed.
@@ -801,7 +840,16 @@ export default class AVIFicatorPlugin extends Plugin {
       // Other images may be getting names at the same time, in any folder.
       if (isFree && !isFileNameTaken(fileName, [...this.reservedOutputPaths])) {
         this.reservedOutputPaths.add(vaultPath);
-        return { fileName, vaultPath };
+        const target: OutputTarget = { fileName, vaultPath };
+        if (naming && !naming.shortFileNames && !isShortFileName(fileName)) {
+          target.shorten = async () => {
+            const shorter = { ...naming, shortFileNames: true };
+            const next = await this.reserveOutputTarget(file, sourceNote, extension, shorter);
+            this.reservedOutputPaths.delete(vaultPath);
+            Object.assign(target, next, { shorten: undefined });
+          };
+        }
+        return target;
       }
     }
   }

@@ -10,8 +10,8 @@ const PNG = new Uint8Array([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0, ...Array.from("IEND", (char) => char.charCodeAt(0)), 0, 0, 0, 0,
 ]);
 
-const NATIVE: RgbaImage = { data: new Uint8ClampedArray(4), width: 1, height: 1 };
-const BUILTIN: RgbaImage = { data: new Uint8ClampedArray(4).fill(9), width: 1, height: 1 };
+const NATIVE: RgbaImage = { data: new Uint8ClampedArray(4), width: 1, height: 1, colourSpace: "srgb" };
+const BUILTIN: RgbaImage = { data: new Uint8ClampedArray(4).fill(9), width: 1, height: 1, colourSpace: "srgb" };
 
 const unreadable = async (): Promise<RgbaImage> => {
   throw new Error("The source image could not be decoded.");

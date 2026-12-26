@@ -7,6 +7,10 @@ export function textAt(data: Uint8Array, offset: number, length: number): string
   return String.fromCharCode(...data.subarray(offset, offset + length));
 }
 
+export function startsWith(data: Uint8Array, prefix: string): boolean {
+  return textAt(data, 0, prefix.length) === prefix;
+}
+
 // Big-endian.
 export function uintAt(data: Uint8Array, offset: number, size: number): number {
   return data.subarray(offset, offset + size).reduce((sum, byte) => sum * 256 + byte, 0);

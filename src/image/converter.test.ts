@@ -1,19 +1,21 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import UTIF from "utif2";
 import type { AvifOptions, RgbaImage } from "../codecs/codec-types";
 import { Converter, type ConversionSteps } from "./converter";
 import { encodeAvif } from "../codecs/avif-encoder";
+import { findTopBox, itemContent, itemList } from "./boxes";
 import { isComplete } from "./complete";
 import { readMetadata } from "./metadata";
 import { UnreadableImageError } from "./read-pixels";
-import { PNG_SIGNATURE, bytes, fixture, pngChunk, zeros } from "../test-files";
+import { bytes, fixture, png, pngChunk, zeros } from "../test-files";
 
 const FILE = new Uint8Array([1, 2, 3]);
 const AVIF = new Uint8Array([7, 8, 9]);
 const OPTIONS = { quality: 55, speed: 6, maxSide: null, stripMetadata: false };
 
 const image = (width: number, height: number): RgbaImage => ({
-  data: new Uint8ClampedArray(4), width, height,
+  data: new Uint8ClampedArray(4), width, height, colourSpace: "srgb",
 });
 
 function setUp(changes: Partial<ConversionSteps> = {}) {
@@ -111,7 +113,7 @@ void test("doesn't encode an image that is too long for AVIF", async () => {
 void test("tells how opaque the AVIF should be when it checks it", async () => {
   const alphas: number[] = [];
   const pixels = (alpha: number): RgbaImage => ({
-    data: new Uint8ClampedArray([1, 2, 3, 255, 1, 2, 3, alpha]), width: 2, height: 1,
+    data: new Uint8ClampedArray([1, 2, 3, 255, 1, 2, 3, alpha]), width: 2, height: 1, colourSpace: "srgb",
   });
   for (const [alpha, format] of [[255, "BMP"], [0, "BMP"]] as const) {
     const { converter } = setUp({
@@ -137,7 +139,7 @@ void test("tells how opaque the AVIF should be when it checks it", async () => {
 
 void test("adds the metadata of the original, unless it is to be removed", async () => {
   const avif = await encodeAvif(
-    { data: new Uint8ClampedArray(16 * 16 * 4).fill(255), width: 16, height: 16 },
+    { ...image(16, 16), data: new Uint8ClampedArray(16 * 16 * 4).fill(255) },
     { quality: 80, speed: 8 }
   );
   const { converter } = setUp({
@@ -163,10 +165,29 @@ void test("adds the metadata of the original, unless it is to be removed", async
   assert.equal(await converter.convert(fixture("metadata.heic"), "HEIC", options), avif);
 });
 
+// EXIF has no number for Display P3; 65535 tells to look elsewhere.
+void test("says in the EXIF whether the colours are sRGB", async () => {
+  for (const [colourSpace, expected] of [["srgb", 1], ["display-p3", 65535]] as const) {
+    const source = { ...image(16, 16), data: new Uint8ClampedArray(16 * 16 * 4).fill(255), colourSpace };
+    const { converter } = setUp({
+      sources: { native: async () => source, builtin: async () => assert.fail() },
+      encode: encodeAvif,
+    });
+    const avif = await converter.convert(fixture("metadata.jpg"), "JPEG", OPTIONS);
+    const meta = findTopBox(avif, "meta");
+    const item = meta && itemList(avif, meta).find(({ type }) => type === "Exif");
+    const exif = item && itemContent(avif, meta, item.id);
+    assert.ok(exif);
+    // After how many bytes to skip.
+    const [main] = UTIF.decode(exif.slice(4).buffer) as unknown as { exifIFD: Record<string, unknown> }[];
+    assert.deepEqual(main?.exifIFD.t40961, [expected]);
+  }
+});
+
 // Systems turn a JPEG themselves, but not all do so with these formats.
 void test("turns PNG and WEBP images upright itself", async () => {
   const stored = (): RgbaImage => ({
-    data: new Uint8ClampedArray(new Uint32Array([1, 2, 3, 4, 5, 6]).buffer), width: 3, height: 2,
+    data: new Uint8ClampedArray(new Uint32Array([1, 2, 3, 4, 5, 6]).buffer), width: 3, height: 2, colourSpace: "srgb",
   });
   const seen: Uint8Array[] = [];
   const encoded: RgbaImage[] = [];
@@ -215,8 +236,7 @@ void test("converts an image with damaged metadata", async (context) => {
   const warn = context.mock.method(console, "warn", () => {});
   const { converter } = setUp();
   const broken = pngChunk("zTXt", [...bytes("Raw profile type xmp\0\0 not packed")]);
-  const png = bytes(PNG_SIGNATURE, pngChunk("IHDR", zeros(13)), broken, pngChunk("IEND"));
-  assert.equal(await converter.convert(png, "PNG", OPTIONS), AVIF);
+  assert.equal(await converter.convert(png(broken), "PNG", OPTIONS), AVIF);
   assert.equal(warn.mock.callCount(), 1);
 });
 

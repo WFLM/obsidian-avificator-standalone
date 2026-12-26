@@ -41,9 +41,18 @@ class TestAdapter {
   getBasePath(): string {
     return "/vault";
   }
+
+  getFullPath(path: string): string {
+    return posix.join(this.getBasePath(), path);
+  }
 }
 
 type SaveAttachment = (name: string, extension: string, data: ArrayBuffer) => Promise<TFile>;
+
+interface Target {
+  fileName: string;
+  vaultPath: string;
+}
 
 interface PluginUnderTest {
   app: { saveAttachment?: SaveAttachment };
@@ -54,6 +63,7 @@ interface PluginUnderTest {
     formats: Record<string, { rename: boolean; convert: boolean }>;
     fileNameTemplate: string;
     replaceSpaces: boolean;
+    shortFileNames: boolean;
     animatedImageAction: string;
     quality: number;
     encodingSpeed: number;
@@ -64,7 +74,7 @@ interface PluginUnderTest {
   onunload(): void;
   handleNewImage(file: TFile, note: TFile): void;
   handleEditorDrop(evt: object, editor: object, info: { file: TFile }): void;
-  renameLinkedImage(file: TFile, note: TFile): Promise<void>;
+  renameLinkedImage(file: TFile, note: TFile, naming?: typeof NAMING): Promise<void>;
   convertLinkedImage(
     file: TFile, note: TFile, format: ConvertibleFormat, rename: boolean,
     options?: ConversionOptions, naming?: typeof NAMING
@@ -75,15 +85,15 @@ interface PluginUnderTest {
   updateStatusBar(): void;
   reserveOutputTarget(
     file?: TFile, note?: TFile, extension?: string, naming?: typeof NAMING | null
-  ): Promise<{ fileName: string; vaultPath: string }>;
+  ): Promise<Target>;
   converter: { convert(...args: unknown[]): Promise<Uint8Array> };
   createAvif(
-    fileName: string, data: Uint8Array, format: ConvertibleFormat, vaultPath: string,
+    fileName: string, data: Uint8Array, format: ConvertibleFormat, target: Target,
     options?: ConversionOptions
   ): Promise<TFile>;
 }
 
-const NAMING = { template: "Shot {counter}", replaceSpaces: false, date: new Date(), animatedImageAction: "skip" };
+const NAMING = { template: "Shot {counter}", replaceSpaces: false, shortFileNames: false, date: new Date(), animatedImageAction: "skip" };
 
 // Obsidian's global sleep().
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -184,7 +194,7 @@ function createPlugin(app: object, platform: object = {}, manifest: object = {})
     moment: (date: Date) => ({
       format: (format: string): string => (format === "at" ? format + date.getTime() : format),
     }),
-    Platform: { isMacOS: false, isMobile: false, ...platform },
+    Platform: { isMacOS: false, isWin: false, isMobile: false, ...platform },
     // As Obsidian's own.
     normalizePath: (path: string): string =>
       path
@@ -500,7 +510,7 @@ for (const action of ["renaming", "conversion"] as const) {
       : fixture.plugin.convertLinkedImage(fixture.image, fixture.note, "PNG", true);
   const outputName = action === "renaming" ? "renamed.png" : "output.avif";
   const prepare = (fixture: ReturnType<typeof createImageFixture>): void => {
-    fixture.plugin.createAvif = async (_fileName, _data, _format, vaultPath) => {
+    fixture.plugin.createAvif = async (_fileName, _data, _format, { vaultPath }) => {
       fixture.files.set(vaultPath, { file: fixture.output, data: fixture.bytes });
       return fixture.output;
     };
@@ -1313,10 +1323,10 @@ void test("without the hook, the plugin's own files are ignored", async (context
   Object.assign(plugin.app, { metadataCache: { getFirstLinkpathDest: (): null => null } });
   workspace.emit("editor-paste", paste, {}, { file: note });
 
-  const { vaultPath } = await plugin.reserveOutputTarget(
+  const target = await plugin.reserveOutputTarget(
     file("a/image.png"), note, "avif", NAMING
   );
-  await plugin.createAvif("image.png", new Uint8Array(1), "PNG", vaultPath);
+  await plugin.createAvif("image.png", new Uint8Array(1), "PNG", target);
   vault.emit("create", file("a/Pasted image.png"));
   await settle();
 
@@ -1470,6 +1480,116 @@ void test("an image is converted with the settings it was added with", async () 
   }
 });
 
+// An image in a note whose name takes 200 bytes.
+function longNameFixture() {
+  const fixture = createImageFixture("output.avif");
+  const { note, image, resolvedLinks, plugin } = fixture;
+  delete resolvedLinks[note.path];
+  note.path = `${"x".repeat(200)}.md`;
+  resolvedLinks[note.path] = { [image.path]: 1 };
+  plugin.reserveOutputTarget = Object.getPrototypeOf(plugin).reserveOutputTarget;
+  plugin.converter.convert = async () => new Uint8Array(1);
+  const run = (mode: string, naming: typeof NAMING): Promise<void> =>
+    mode === "rename"
+      ? plugin.renameLinkedImage(image, note, naming)
+      : plugin.convertLinkedImage(image, note, "PNG", true, undefined, naming);
+  return { ...fixture, run };
+}
+
+// As in an encrypted folder on Synology.
+void test("takes a shorter name if the disk refuses a long one", async (context) => {
+  const warn = context.mock.method(console, "warn", (): void => undefined);
+  const error = context.mock.method(console, "error", (): void => undefined);
+  const long = `${"x".repeat(200)} end`;
+  const short = `${"x".repeat(134)} end`;
+  for (const [mode, shortFileNames, maxBytes, expected] of [
+    ["convert", false, 255, [long]],
+    ["convert", false, 143, [long, short]],
+    ["rename", false, 143, [long, short]],
+    ["convert", true, 143, [short]],
+    // The reason is something else.
+    ["convert", false, 0, [long, short]],
+    ["rename", true, 0, [short]],
+  ] as const) {
+    const { output, files, state, vault, plugin, run } = longNameFixture();
+    Object.assign(vault.adapter, { exists: async (): Promise<boolean> => false });
+    const { reservedOutputPaths } = plugin as unknown as { reservedOutputPaths: Set<string> };
+    const tried: string[] = [];
+    vault.createBinary = async (path, data) => {
+      tried.push(posix.basename(path));
+      // Obsidian reports the new file while its name is still reserved.
+      assert.deepEqual([...reservedOutputPaths], [path]);
+      if (Buffer.byteLength(posix.basename(path)) > maxBytes) throw new Error("ENAMETOOLONG");
+      output.path = path;
+      files.set(path, { file: output, data });
+      return output;
+    };
+    for (const log of [warn, error]) log.mock.resetCalls();
+    notices.length = 0;
+
+    await run(mode, { ...NAMING, template: "{title} end", shortFileNames });
+
+    const names = expected.map((stem) => `${stem}.${mode === "rename" ? "png" : "avif"}`);
+    const [last = ""] = names.slice(-1);
+    assert.deepEqual(tried, names);
+    assert.equal(reservedOutputPaths.size, 0);
+    assert.equal(warn.mock.callCount(), names.length - 1);
+    assert.equal(error.mock.callCount(), maxBytes > 0 ? 0 : 1);
+    assert.equal(files.has("attachments/image.png"), maxBytes === 0);
+    assert.equal(state.content, maxBytes > 0 ? `![[${last}]]` : "![[image.png]]");
+    if (maxBytes > 0) assert.deepEqual(notices.slice(-1).map((notice) => notice.split(": ")[1]), [last]);
+  }
+});
+
+// A full disk may keep a part of the file, and another program may take the name.
+void test("doesn't try a shorter name if the long one is on the disk", async (context) => {
+  const error = context.mock.method(console, "error", (): void => undefined);
+  for (const mode of ["convert", "rename"]) {
+    const { image, files, state, vault, run } = longNameFixture();
+    const tried: string[] = [];
+    Object.assign(vault.adapter, { exists: async (path: string) => tried.includes(path) });
+    vault.createBinary = async (path) => {
+      tried.push(path);
+      throw new Error("ENOSPC");
+    };
+    error.mock.resetCalls();
+
+    await run(mode, { ...NAMING, template: "{title}" });
+
+    assert.deepEqual(tried, [`attachments/${"x".repeat(200)}.${mode === "rename" ? "png" : "avif"}`]);
+    assert.equal(error.mock.callCount(), 1);
+    assert.ok(files.has(image.path));
+    assert.equal(state.content, "![[image.png]]");
+  }
+});
+
+// Obsidian on Windows doesn't show images at longer paths, though it can write them.
+void test("the whole path stays under 260 characters on Windows", async () => {
+  const adapter = Object.assign(new TestAdapter(), {
+    getBasePath: (): string => "C:\\Users\\Anna\\Documents\\Notes",
+    exists: async (): Promise<boolean> => false,
+  });
+  const app = {
+    vault: { adapter },
+    metadataCache: { getFirstLinkpathDest: (): TFile | null => null },
+  };
+  for (const folder of ["", "attachments/", "Work/2026/Project/attachments/"]) {
+    const outputFor = async (title: string, isWin: boolean): Promise<Target> =>
+      createPlugin(app, { isWin }).reserveOutputTarget(
+        file(`${folder}image.png`),
+        file(`${title}.md`),
+        "avif",
+        { ...NAMING, template: "{title} end" }
+      );
+
+    const long = await outputFor("x".repeat(240), true);
+    assert.match(long.fileName, /^x+ end\.avif$/);
+    assert.equal(adapter.getFullPath(long.vaultPath).length, 259);
+    assert.equal((await outputFor("Team", true)).fileName, "Team end.avif");
+    assert.equal((await outputFor("x".repeat(240), false)).fileName, `${"x".repeat(240)} end.avif`);
+  }
+});
+
 // Images wait for their turn, and a template is saved while it is typed.
 void test("an image is named with the settings and the time it was added with", async (context) => {
   context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
@@ -1478,7 +1598,7 @@ void test("an image is named with the settings and the time it was added with", 
     Object.assign(vault.adapter, { exists: async (): Promise<boolean> => false });
     plugin.reserveOutputTarget = Object.getPrototypeOf(plugin).reserveOutputTarget;
     Object.assign(plugin.settings, {
-      mode, fileNameTemplate: "Shot {date:at} {original}", replaceSpaces: false,
+      mode, fileNameTemplate: "Shot {date:at} {original}", replaceSpaces: false, shortFileNames: true,
     });
     const paths: string[] = [];
     vault.createBinary = async (path) => {
@@ -1490,7 +1610,9 @@ void test("an image is named with the settings and the time it was added with", 
 
     const added = Date.now();
     plugin.handleNewImage(image, note);
-    Object.assign(plugin.settings, { fileNameTemplate: "S", replaceSpaces: true });
+    Object.assign(plugin.settings, {
+      fileNameTemplate: "S", replaceSpaces: true, shortFileNames: false,
+    });
     context.mock.timers.setTime(added + 60_000);
     await settle();
 
@@ -1502,7 +1624,7 @@ void test("an image is named with the settings and the time it was added with", 
 void test("conversion passes on the image's content and format", async () => {
   const { note, image, output, bytes, files, plugin } = createImageFixture("output.avif");
   const calls: unknown[][] = [];
-  plugin.createAvif = async (fileName, data, format, vaultPath) => {
+  plugin.createAvif = async (fileName, data, format, { vaultPath }) => {
     calls.push([fileName, [...data], format, vaultPath]);
     files.set(output.path, { file: output, data: bytes });
     return output;
@@ -1525,7 +1647,8 @@ void test("conversion saves the AVIF byte for byte", async () => {
   // A part of a larger buffer, as an encoder may return.
   plugin.converter.convert = async () => new Uint8Array([9, 0, 255, 128, 9]).subarray(1, 4);
 
-  assert.equal(await plugin.createAvif("image.png", new Uint8Array(1), "PNG", output.path), output);
+  const target = { fileName: output.name, vaultPath: output.path };
+  assert.equal(await plugin.createAvif("image.png", new Uint8Array(1), "PNG", target), output);
 
   assert.deepEqual(saved, [[output.path, [0, 255, 128]]]);
 });
@@ -1583,7 +1706,7 @@ void test("a failed conversion leaves the name free for the next image", async (
   Object.assign(vault.adapter, { exists: async (): Promise<boolean> => false });
   plugin.reserveOutputTarget = Object.getPrototypeOf(plugin).reserveOutputTarget;
   const paths: string[] = [];
-  plugin.createAvif = async (_fileName, _data, _format, vaultPath) => {
+  plugin.createAvif = async (_fileName, _data, _format, { vaultPath }) => {
     paths.push(vaultPath);
     throw new Error("out of memory");
   };

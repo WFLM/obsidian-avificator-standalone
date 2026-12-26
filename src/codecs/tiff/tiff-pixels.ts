@@ -1,5 +1,5 @@
-// Turns the samples of a TIFF into 8-bit sRGB.
-import { srgbConverter, type RgbProfile } from "../icc";
+// Turns the samples of a TIFF into 8-bit sRGB or Display P3.
+import { changesNothing, colourConverter, type RgbProfile } from "../icc";
 import { divideByAlpha } from "../premultiplied";
 import { PHOTOMETRIC, type TiffImage } from "./tiff-directory";
 import { tiffError } from "./tiff-error";
@@ -36,7 +36,9 @@ export function toRgba(
   // would run together.
   const top = bits === 16 ? 65535 : 255;
   const scale = bits < 8 ? 255 / ((1 << bits) - 1) : 1;
-  const convert = profile && srgbConverter(profile, top);
+  // 8-bit samples may be in Display P3 already.
+  const isReady = !profile || (top === 255 && changesNothing(profile));
+  const convert = isReady ? null : colourConverter(profile, top);
   const row = bits === 16 ? new Uint16Array(width * 4) : new Uint8ClampedArray(width * 4);
   const rgba = new Uint8ClampedArray(width * height * 4);
 

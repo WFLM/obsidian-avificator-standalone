@@ -129,6 +129,7 @@ export class AVIFicatorSettingTab extends PluginSettingTab {
       | "showStatusBar"
       | "importDroppedFileLinks"
       | "replaceSpaces"
+      | "shortFileNames"
       | "stripMetadata"
       | "limitImageSize",
     onSaved?: () => void
@@ -225,7 +226,11 @@ export class AVIFicatorSettingTab extends PluginSettingTab {
       const stem = buildFileStem(
         this.plugin.settings.fileNameTemplate,
         fileNameValues("My note", "IMG_1234", new Date()),
-        { attempt: 0, replaceSpaces: this.plugin.settings.replaceSpaces }
+        {
+          attempt: 0,
+          replaceSpaces: this.plugin.settings.replaceSpaces,
+          isShort: this.plugin.settings.shortFileNames,
+        }
       );
       templatePreviewEl.setText(`Example: ${stem}.avif`);
     };
@@ -253,6 +258,16 @@ export class AVIFicatorSettingTab extends PluginSettingTab {
       .setName("Replace spaces with underscores")
       .setDesc("My note → My_note")
       .addToggle(this.toggleFor("replaceSpaces", updateTemplatePreview));
+
+    new Setting(containerEl)
+      .setName("Limit file names to 143 bytes")
+      .setDesc(
+        descLines(
+          "For vaults that sync to Windows, or to an encrypted folder on Synology or QNAP.",
+          "Long note titles are cut shorter. Otherwise the limit is 255 bytes."
+        )
+      )
+      .addToggle(this.toggleFor("shortFileNames", updateTemplatePreview));
 
     new Setting(containerEl)
       .setName("Conversion")

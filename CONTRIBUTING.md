@@ -45,6 +45,17 @@ Where things are:
 
 Tests are next to the code they check.
 
+## What is in `main.js`
+
+Most of the file is three WebAssembly modules: libavif, libheif, and libjxl.
+`scripts/embed-modules.mjs` takes them unchanged from the npm packages in
+`package-lock.json`, compresses them, and encodes them as Base64, since Obsidian
+installs only `main.js`, `manifest.json`, and `styles.css`. They run in a
+background worker, which is started from a `Blob`.
+
+Builds are reproducible: the same source gives the same `main.js`, byte for byte.
+Releases are built and signed on GitHub.
+
 ## Pull requests
 
 - Keep each pull request to one change.

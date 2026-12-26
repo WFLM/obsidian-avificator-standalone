@@ -8,7 +8,7 @@ void test("encodes and hands over the AVIF bytes", async () => {
   const data = new Uint8ClampedArray(8 * 8 * 4).fill(255);
   const { response, transfer } = await handleRequest({
     op: "encode",
-    image: { data, width: 8, height: 8 },
+    image: { data, width: 8, height: 8, colourSpace: "srgb" },
     options: { quality: 80, speed: 8 },
   });
   assert.ok(response.ok && "avif" in response.result);

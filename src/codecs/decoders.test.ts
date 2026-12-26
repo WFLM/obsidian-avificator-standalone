@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { RgbaImage } from "./codec-types";
-import { decodeHeic, heifProfile } from "./heic-decoder";
+import { heifProfile } from "../image/heic-colours";
+import { decodeHeic } from "./heic-decoder";
 import { DISPLAY_P3, readProfile } from "./icc";
 import { decodeJxl } from "./jxl-decoder";
 import { colr, fixture, heif, nclx } from "../test-files";
@@ -29,19 +30,18 @@ for (const [file, decode] of DECODERS) {
   void test(`decodes ${file}`, async () => {
     const image = await decode(fixture(file));
     assert.deepEqual([image.width, image.height], [64, 48]);
+    assert.equal(image.colourSpace, "srgb");
     assert.ok(channelAt(image, 0, 24, 0) > 200, "red on the left");
     assert.ok(channelAt(image, 63, 24, 2) > 200, "blue on the right");
   });
 }
 
 // The files hold the same numbers; only the colour space they name differs.
-void test("converts Display P3 to sRGB", async () => {
+void test("keeps Display P3", async () => {
   const p3 = await decodeHeic(fixture("p3.heic"));
   const srgb = await decodeHeic(fixture("gradient.heic"));
-  const middle = (image: RgbaImage) => [0, 2].map((channel) => channelAt(image, 32, 24, channel));
-  const [p3Red = 0, p3Blue = 0] = middle(p3);
-  const [red = 0, blue = 0] = middle(srgb);
-  assert.ok(p3Red > red + 5 && p3Blue > blue, `${p3Red},${p3Blue} against ${red},${blue}`);
+  assert.equal(p3.colourSpace, "display-p3");
+  assert.deepEqual(p3.data, srgb.data);
 });
 
 const ADOBE = rgbProfile(ADOBE_RGB, gamma(2.2));

@@ -32,7 +32,7 @@ function gradient(width: number, height: number): RgbaImage {
       data[offset + 3] = ((x + y) * 255) / span;
     }
   }
-  return { data, width, height };
+  return { data, width, height, colourSpace: "srgb" };
 }
 
 function noise(width: number, height: number): RgbaImage {
@@ -42,7 +42,7 @@ function noise(width: number, height: number): RgbaImage {
     seed = (seed * 1103515245 + 12345) % 2147483648;
     data[index] = index % 4 === 3 ? 255 : seed % 256;
   }
-  return { data, width, height };
+  return { data, width, height, colourSpace: "srgb" };
 }
 
 function ascii(bytes: Uint8Array): string {
@@ -85,14 +85,17 @@ void test("lower quality makes a smaller file", async () => {
   assert.ok(low.length < high.length);
 });
 
-void test("tags the colours as sRGB, as ImageMagick does", async () => {
-  for (const alpha of [255, 128]) {
-    const data = new Uint8ClampedArray(16 * 16 * 4).fill(alpha);
-    const avif = await encodeAvif({ data, width: 16, height: 16 }, { quality: 80, speed: 8 });
-    const at = Buffer.from(avif).indexOf("colrnclx");
-    assert.ok(at > 0);
-    // Primaries 1, transfer 13, matrix 6, full range.
-    assert.deepEqual([...avif.subarray(at + 8, at + 15)], [0, 1, 0, 13, 0, 6, 0x80]);
+void test("names the colour space", async () => {
+  for (const [colourSpace, primaries] of [["srgb", 1], ["display-p3", 12]] as const) {
+    for (const alpha of [255, 128]) {
+      const data = new Uint8ClampedArray(16 * 16 * 4).fill(alpha);
+      const image = { data, width: 16, height: 16, colourSpace };
+      const avif = await encodeAvif(image, { quality: 80, speed: 8 });
+      const at = Buffer.from(avif).indexOf("colrnclx");
+      assert.ok(at > 0);
+      // The primaries, transfer 13, matrix 6, full range.
+      assert.deepEqual([...avif.subarray(at + 8, at + 15)], [0, primaries, 0, 13, 0, 6, 0x80]);
+    }
   }
 });
 

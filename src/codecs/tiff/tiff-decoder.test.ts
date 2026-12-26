@@ -117,11 +117,13 @@ void test("reads a grayscale JPEG inside a TIFF", async () => {
   assert.deepEqual(new Set(at(32).slice(0, 3)).size, 1);
 });
 
-void test("converts from the colour profile to sRGB", async () => {
+void test("converts from a wide colour profile to Display P3", async () => {
   const adobeRgb = rgbProfile(ADOBE_RGB, gamma(2.19921875));
-  const [red = 0, green = 0, blue = 0] = await pixelsOf(tiff({ 34675: adobeRgb }, [200, 120, 60, 0, 0, 0]));
+  const { data, colourSpace } = await decodeTiff(tiff({ 34675: adobeRgb }, [200, 120, 60, 0, 0, 0]));
+  const [red = 0, green = 0, blue = 0] = data;
+  assert.equal(colourSpace, "display-p3");
   // As ImageMagick with LittleCMS does.
-  assert.ok(Math.abs(red - 224) <= 1 && Math.abs(green - 121) <= 1 && Math.abs(blue - 53) <= 1, `${red},${green},${blue}`);
+  assert.ok(Math.abs(red - 210) <= 1 && Math.abs(green - 126) <= 1 && Math.abs(blue - 68) <= 1, `${red},${green},${blue}`);
 });
 
 void test("rejects a TIFF whose colour profile it can't use", async () => {

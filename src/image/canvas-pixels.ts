@@ -1,5 +1,6 @@
-import type { RgbaImage } from "../codecs/codec-types";
+import type { ColourSpace, RgbaImage } from "../codecs/codec-types";
 import { errorMessage } from "../error-message";
+import { colourSpaceOf } from "./colour-space";
 import type { ConvertibleFormat } from "./formats";
 import { isAlwaysOpaque } from "./transparency";
 
@@ -83,49 +84,52 @@ function pause(): Promise<void> {
 }
 
 type Context = OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D;
-type Colour = [number, number, number];
 
-const BACKGROUNDS: Colour[] = [[1, 2, 3], [4, 5, 6]];
+// Shades of gray have the same numbers in every colour space.
+const BACKGROUNDS = [1, 4];
 
-function isFilledWith(pixels: Uint8ClampedArray, [red, green, blue]: Colour): boolean {
-  for (let offset = 0; offset < pixels.length; offset += 4) {
-    if (
-      pixels[offset] !== red ||
-      pixels[offset + 1] !== green ||
-      pixels[offset + 2] !== blue ||
-      pixels[offset + 3] !== 255
-    ) {
-      return false;
-    }
+function isFilledWith(pixels: Uint8ClampedArray, gray: number): boolean {
+  for (let offset = 0; offset < pixels.length; offset++) {
+    if (pixels[offset] !== (offset % 4 === 3 ? 255 : gray)) return false;
   }
   return true;
 }
 
 // WebKit reports no error when it fails to draw an image, or runs out of memory
 // for it: the canvas stays as it was. In an opaque image, empty pixels tell that.
-// Others may be empty there, so they are drawn over a colour. If nothing else
+// Others may be empty there, so they are drawn over gray. If nothing else
 // comes out, it may be the image's own colour, and another one tells. The tile
 // has to cover the canvas, or WebKit clears it first.
-function drawTile(context: Context, bitmap: ImageBitmap, rect: Rect, isOpaque: boolean): ImageData {
+function drawTile(
+  context: Context,
+  bitmap: ImageBitmap,
+  rect: Rect,
+  isOpaque: boolean,
+  colorSpace: ColourSpace
+): ImageData {
   const { x, y, width, height } = rect;
   const drawOver = (background: string): ImageData => {
     context.globalCompositeOperation = "copy";
     context.fillStyle = background;
     context.fillRect(0, 0, width, height);
     context.drawImage(bitmap, x, y, width, height, 0, 0, width, height);
-    return context.getImageData(0, 0, width, height, { colorSpace: "srgb" });
+    return context.getImageData(0, 0, width, height, { colorSpace });
   };
   if (isOpaque) return drawOver("transparent");
-  for (const colour of BACKGROUNDS) {
-    const tile = drawOver(`rgb(${colour.join()})`);
-    if (!isFilledWith(tile.data, colour)) return tile;
+  for (const gray of BACKGROUNDS) {
+    const tile = drawOver(`rgb(${gray},${gray},${gray})`);
+    if (!isFilledWith(tile.data, gray)) return tile;
   }
   throw new Error(NOT_DRAWN);
 }
 
 // All tiles go through one canvas. iOS limits the memory of all canvases
 // together and frees it late, so the canvas is emptied at the end.
-async function readBitmap(bitmap: ImageBitmap, isOpaque: boolean): Promise<RgbaImage> {
+async function readBitmap(
+  bitmap: ImageBitmap,
+  isOpaque: boolean,
+  wanted: ColourSpace
+): Promise<RgbaImage> {
   const { width, height } = bitmap;
   const size = { width: Math.min(TILE_SIDE, width), height: Math.min(TILE_SIDE, height) };
   const canvas =
@@ -134,16 +138,19 @@ async function readBitmap(bitmap: ImageBitmap, isOpaque: boolean): Promise<RgbaI
       : new OffscreenCanvas(size.width, size.height);
   try {
     const context = canvas.getContext("2d", {
-      colorSpace: "srgb",
+      colorSpace: wanted,
       willReadFrequently: true,
     });
     if (!context) throw new Error("Canvas is not available");
     const data = new Uint8ClampedArray(width * height * 4);
+    // Old systems know only sRGB and don't say which one the pixels are in.
+    let colourSpace: ColourSpace = "srgb";
     let hasDrawn = false;
     let hasEmpty = false;
     for (const rect of tileRects(width, height, TILE_SIDE)) {
       await pause();
-      const tile = drawTile(context, bitmap, rect, isOpaque);
+      const tile = drawTile(context, bitmap, rect, isOpaque, wanted);
+      if (tile.colorSpace === "display-p3") colourSpace = "display-p3";
       copyTile(data, width, tile.data, rect);
       for (let offset = 3; offset < tile.data.length; offset += 4) {
         if (tile.data[offset] === 0) hasEmpty = true;
@@ -155,7 +162,7 @@ async function readBitmap(bitmap: ImageBitmap, isOpaque: boolean): Promise<RgbaI
     }
     // The whole bitmap may be empty, also if WebKit has failed to decode it.
     if (!hasDrawn || (isOpaque && hasEmpty)) throw new Error(NOT_DRAWN);
-    return { data, width, height };
+    return { data, width, height, colourSpace };
   } finally {
     canvas.width = 0;
     canvas.height = 0;
@@ -172,7 +179,7 @@ export async function decodeNative(
     imageOrientation: "from-image",
   });
   try {
-    return await readBitmap(bitmap, isAlwaysOpaque(data, format));
+    return await readBitmap(bitmap, isAlwaysOpaque(data, format), colourSpaceOf(data, format));
   } catch (error: unknown) {
     throw new Error(
       `The system decoded, but could not hand over, ${bitmap.width}×${bitmap.height} pixels: ${errorMessage(error)}`
@@ -203,7 +210,7 @@ export async function canShowAvif(
     try {
       // Fails if WebKit, which reports no error, has left the bitmap empty. An
       // image that is mostly transparent may look empty at this size.
-      if (alpha > 0.25) await readBitmap(bitmap, alpha === 1);
+      if (alpha > 0.25) await readBitmap(bitmap, alpha === 1, "srgb");
     } finally {
       bitmap.close();
     }
@@ -224,19 +231,23 @@ export function averageAlpha({ data }: RgbaImage): number {
 export async function resizeToFit(image: RgbaImage, maxSide: number): Promise<RgbaImage> {
   const size = fittedSize(image.width, image.height, maxSide);
   if (size.width === image.width && size.height === image.height) return image;
-  const bitmap = await createImageBitmap(new ImageData(image.data, image.width, image.height), {
+  const { colourSpace } = image;
+  const source = new ImageData(image.data, image.width, image.height, { colorSpace: colourSpace });
+  const bitmap = await createImageBitmap(source, {
     resizeWidth: size.width,
     resizeHeight: size.height,
     resizeQuality: "high",
   });
   try {
     const opaque = averageAlpha(image) === 1;
-    const small = await readBitmap(bitmap, opaque);
+    const small = await readBitmap(bitmap, opaque, colourSpace);
     // Resizing may leave an opaque image slightly transparent in places.
     if (opaque) {
       for (let offset = 3; offset < small.data.length; offset += 4) small.data[offset] = 255;
     }
-    return small;
+    // Old systems, which don't know colour spaces, give back the numbers they were
+    // given, only fewer.
+    return "colorSpace" in source ? small : { ...small, colourSpace };
   } finally {
     bitmap.close();
   }

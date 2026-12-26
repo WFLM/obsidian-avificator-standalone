@@ -26,7 +26,7 @@ function isOpaquePng(data: Uint8Array): boolean {
   const colourType = data[25] ?? 0;
   // Grey and RGB with an alpha channel.
   if (colourType === 4 || colourType === 6) return false;
-  return firstPngChunk(data, ["tRNS", "IDAT"]) === "IDAT";
+  return firstPngChunk(data, ["tRNS", "IDAT"])?.type === "IDAT";
 }
 
 function isOpaqueBmp(data: Uint8Array): boolean {

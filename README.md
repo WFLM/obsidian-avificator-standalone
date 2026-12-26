@@ -5,31 +5,27 @@ renames them using a template. It works on computers and phones, and needs no
 other programs: the converter is a part of the plugin. It converts PNG, JPEG,
 WEBP, HEIC, GIF, BMP, TIFF, and JPEG XL images; AVIF images are only renamed.
 
-There is also [AVIFicator](https://github.com/WFLM/obsidian-avificator), which
-does the same on computers with the ImageMagick program; see
+There is also [AVIFicator](https://community.obsidian.md/plugins/avificator),
+which does the same on computers with the ImageMagick program; see
 [how they differ](#differences-from-avificator).
 
 ## Features
 
-- Converts images right after you add them to a note.
+- Converts images right after you add them to a note, and updates the link,
+  whether it is an Obsidian wiki embed or a Markdown image.
+- Makes HEIC photos from iPhones visible in notes: Obsidian doesn't support HEIC,
+  but it shows AVIF.
 - Works the same on Windows, macOS, Linux, iOS, iPadOS, and Android (not tested
   on Android yet).
 - Renames images using a template: the note title and a precise timestamp by
   default.
-- Updates Obsidian wiki embeds and Markdown image links.
+- Lets you set the quality and encoding speed, and can shrink large images.
 - Keeps the EXIF and XMP metadata of images, such as the date, GPS location, and
   camera details, or removes it if you want.
-- Can shrink large images to a maximum size.
-- Keeps the original image if conversion or link replacement fails.
-- Never converts animated or multi-page images, so no frames or pages are
-  lost.
-- Copies images that Obsidian would only paste as a `file:///` address when
-  they are dragged from a file manager, as happens on Linux with Wayland.
-- Keeps several images pasted or dropped into a quote or callout inside it, in
-  every mode.
+- Keeps the original image if conversion or link replacement fails, and never
+  converts animated or multi-page images, so no frames or pages are lost.
 - Switches between converting, only renaming, and doing nothing from the
   status bar or the command palette.
-- Lets you set the AVIF quality and encoding speed.
 
 ## Differences from AVIFicator
 
@@ -44,9 +40,12 @@ yourself, while AVIFicator Standalone has the converter inside.
 | You also need | nothing | ImageMagick 7 that can write AVIF |
 | HEIC, TIFF, and JPEG XL | built in | depend on how your ImageMagick was built |
 | Speed | slower: about 6 seconds for a 24-megapixel photo on the computer where ImageMagick takes 1 second | faster |
-| Colors | converted to sRGB, 8 bits per channel | the color profile is kept, up to 12 bits per channel |
-| Metadata | EXIF and XMP are kept, or removed if you want | the same, but EXIF of TIFF images may be lost |
-| Size of the plugin | 3.4 MB | 60 KB, and ImageMagick itself |
+| Colors | sRGB or Display P3, 8 bits per channel | the color profile is kept, up to 12 bits per channel |
+| Metadata | EXIF and XMP are kept, or removed if you want | the same |
+| Size of the plugin | 3.4 MB | 80 KB, and ImageMagick itself |
+
+Images with more than 8 bits per channel are rare: ordinary iPhone photos, for
+example, have 8. Both plugins keep their Display P3 colors.
 
 Choose AVIFicator Standalone for phones, or if you don't want to install
 anything else. Choose AVIFicator if you use only computers, and speed or exact
@@ -67,6 +66,8 @@ from the
 into `.obsidian/plugins/avificator-standalone/` in your vault. Then enable
 **AVIFicator Standalone** under **Settings → Community plugins**.
 
+To build the plugin from source, see [CONTRIBUTING.md](CONTRIBUTING.md#development).
+
 ### Together with AVIFicator
 
 Use only one of the two plugins on a computer. If both are on, AVIFicator
@@ -74,19 +75,6 @@ handles new images and AVIFicator Standalone does nothing, which its settings
 say. AVIFicator doesn't run on phones, so if you sync your plugins, you can
 have both: AVIFicator then works on the computer and AVIFicator Standalone on
 the phone.
-
-### Building from source
-
-Node.js 22.12 or newer and npm are required:
-
-```bash
-git clone https://github.com/WFLM/obsidian-avificator-standalone.git .obsidian/plugins/avificator-standalone
-cd .obsidian/plugins/avificator-standalone
-npm ci
-npm run build
-```
-
-The build creates `main.js` in the plugin folder.
 
 ## Usage
 
@@ -113,6 +101,9 @@ The build creates `main.js` in the plugin folder.
   processed, including those of its **Download attachments for current file**
   command. Images that reach the vault in other ways, for example through
   sync, are left alone.
+- Several images pasted or dropped at once into a quote or callout stay inside
+  it: Obsidian separates them with a blank line, and the plugin adds the
+  quote's `>` to it. This works in every mode.
 - Images are converted one after another. A photo takes a few seconds on a
   computer and may take longer on a phone; keep Obsidian open meanwhile. If it
   is closed, the original image stays in the note.
@@ -124,10 +115,10 @@ The build creates `main.js` in the plugin folder.
   files. XMP in GIF files and metadata that is damaged aren't kept either, and
   the camera maker's own notes in TIFF files may become unreadable. Images are
   turned upright as their EXIF says, and the metadata then says so.
-- **Wide colors and HDR.** Colors are converted to sRGB with 8 bits per
-  channel, so photos with Display P3 colors look the same or nearly so on
-  most screens. The extra brightness that phones store in a photo for HDR
-  screens is left out.
+- **HDR and some wide colors.** Display P3 colors, as in iPhone photos, are kept.
+  Wider ones, such as Adobe RGB and ProPhoto, are converted to Display P3, and
+  JPEG XL images to sRGB, all with 8 bits per channel. The extra brightness that
+  phones store in a photo for HDR screens is left out.
 - **The video of a motion photo.** Many Android phones can save a short video
   inside a photo. Only the photo itself is converted, and the original in the
   vault is deleted; the one in the phone's gallery stays.
@@ -181,19 +172,19 @@ otherwise, with a notice that says why:
 
 ## Settings
 
-**Mode:** the same mode switch as in the status bar.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Mode** | Convert to AVIF | switches the [mode](#modes), as in the status bar |
+| **Show mode in status bar** (computers only) | on | shows `AVIF: …` in the status bar; without it, modes can still be switched here or with the commands |
+| **Copy dragged images (file:/// links)** (computers only) | on | copies a dragged image into the vault when Obsidian only pastes its address |
 
-**Show mode in status bar:** on by default. Turn it off to hide `AVIF: …` from
-the status bar. Modes can still be switched here or with the commands.
-
-**Copy dragged images (file:/// links):** on by default. Sometimes, for example
-on Linux with Wayland, Obsidian pastes the `file:///` address of an image
-dragged from a file manager as text instead of copying the image. With this
-option, the plugin copies such images into the vault itself, using Obsidian's
-attachment folder, and then converts or renames them as set under
-[Input formats](#input-formats). Works in **Convert to AVIF** and **Rename
-only** modes. Holding `Ctrl` (`Option` on macOS) while dropping still inserts a
-link to the original file.
+Obsidian sometimes pastes the `file:///` address of an image dragged from a file
+manager as text instead of copying the image, for example on Linux with Wayland.
+With **Copy dragged images** on, the plugin copies such images into the vault
+itself, using Obsidian's attachment folder, and then converts or renames them as
+set under [Input formats](#input-formats). This works in **Convert to AVIF** and
+**Rename only** modes. Holding `Ctrl` (`Option` on macOS) while dropping still
+inserts a link to the original file.
 
 ### File name template
 
@@ -217,44 +208,53 @@ for the note "Team meeting" and the image `IMG_1234.jpg`:
 | `{date:YYYY-MM-DD} {title}` | `2026-10-31_Team_meeting.avif` |
 | `{title}-{original}` | `Team_meeting-IMG_1234.avif` |
 
-If the template has no `{counter}` and the name is taken, ` 1`, ` 2`, and so on
-is added to the end. Characters that can't be used in file names or links,
-such as `:` or `#`, are replaced with `-`; in the note title and the original
-name, they are replaced like spaces. A long note title or original name is cut
-to 100 bytes (about 50 Cyrillic letters). This keeps names made from the
-default template, or from a template like it, within the file system's limit
-of 255 bytes.
+If the template has no `{counter}` and the name is taken, a number is added to
+the end: `Team_meeting_1.avif`, `Team_meeting_2.avif`, and so on.
+
+In the note title and the original name, only letters, digits, `.`, `_`, and `-`
+are kept; everything else, such as commas, brackets, and emoji, becomes a space.
+In the rest of the template, characters that can't be used in file names or
+links, such as `:` or `#`, are replaced with `-`.
+
+Long note titles and original names are shortened if the file name would be
+longer than 255 bytes, the most that disks usually allow; a character takes from
+1 to 4 bytes. If the vault is in an encrypted folder that allows only 143 bytes,
+as on Synology and QNAP, the plugin shortens them further. On Windows, it also
+keeps the whole path under 260 characters, as Obsidian doesn't show images at
+longer ones.
 
 **Replace spaces with underscores** (on by default) puts `_` in place of every
 space in the name. Turn it off to keep spaces:
 `2026-10-31 Team meeting.avif`.
 
+**Limit file names to 143 bytes** (off by default) is for a vault that syncs to
+such an encrypted folder, or from another system to Windows: a path that is fine
+on one device may be too long on the other.
+
 ### Conversion
 
 These options apply only in **Convert to AVIF** mode, to formats with
-**Convert** checked.
+**Convert** checked. Renamed images keep their metadata and size.
 
-**Image quality:** enter a whole number from 0 (lowest) to 100 (highest).
-The default value is 80.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Image quality** | 80 | a whole number from 0 (lowest) to 100 (highest) |
+| **Encoding speed** | Fast | **Fast**, **Normal**, or **Slow**; slower encoding makes files slightly smaller, if at all |
+| **Remove metadata** | off | removes EXIF and XMP data, including GPS location and camera details |
+| **Limit image size** | off | shrinks images whose longer side exceeds **Maximum size**, keeping their proportions |
+| **Maximum size** | 2000 | the longer side in pixels; shown when **Limit image size** is on |
+| **When you add an animated or multi-page image** | Ask every time | **Ask every time**, **Rename only**, or **Leave as is**: such images [can't be converted](#animated-and-multi-page-images) |
 
-**Encoding speed:** **Fast** (default), **Normal**, or **Slow**: the AV1
-encoder speed 8, 6, or 4. Slower encoding makes files only slightly smaller, if
-at all, and takes much longer: about 3 times for **Normal** and 10 to 40 times
-for **Slow**, which is minutes for a large photo.
+**Encoding speed:** Fast, Normal, and Slow are the AV1 encoder speeds 8, 6, and
+4. Slower encoding takes much longer: about 3 times for Normal and 10 to 40 times
+for Slow, which is minutes for a large photo.
 
-**Remove metadata:** off by default. Removes EXIF and XMP data, including GPS
-location and camera details. Some older phones store a depth map or a second
-photo in it; if a converted photo stays large, turn this on.
+**Remove metadata** can also make files smaller: some older phones store a depth
+map or a second photo in the metadata. If a converted photo stays large, turn
+this on.
 
-**Limit image size:** off by default. Shrinks images whose longer side exceeds
-**Maximum size** (2000 pixels by default), keeping their proportions. Smaller
-images are left as is. This also helps when a phone has [too little
+**Limit image size** also helps when a phone has [too little
 memory](#troubleshooting) for large photos.
-
-**When you add an animated or multi-page image:** such images can't be
-converted to AVIF, see [Animated and multi-page
-images](#animated-and-multi-page-images). Choose **Ask every time** (default),
-**Rename only**, or **Leave as is**.
 
 ### Input formats
 
@@ -309,30 +309,8 @@ The converter consists of open-source libraries:
 | [`fflate`](https://www.npmjs.com/package/fflate) | unpacking the libraries and compressed PNG metadata | MIT |
 | [`brotli`](https://www.npmjs.com/package/brotli) | unpacking compressed JPEG XL metadata | MIT, Apache-2.0 |
 
-### Why `main.js` contains binary data
-
-`main.js` is 3.4 MB, and most of it is three long strings. They are the first
-three libraries: WebAssembly modules, compressed and encoded as text (Base64).
-
-- **Why the libraries are needed.** Obsidian runs in a browser engine, which can
-  show AVIF images but can't make them. Most systems can't read HEIC and JPEG
-  XL either.
-- **Why they are inside.** Obsidian installs only `main.js`, `manifest.json`, and
-  `styles.css`, and its policies don't allow plugins to download code later. So
-  everything has to be in `main.js`.
-- **Why they are text.** WebAssembly is binary, and a script can only hold text.
-  Compression makes up for the size: 5.8 MB become 2.7 MB.
-- **Why there is a Blob.** The conversion runs in a background worker, so
-  Obsidian doesn't freeze, and the memory is freed as soon as an image is done.
-  A worker has to be started from an address of its own. As there is no second
-  file, the plugin makes that address from a part of `main.js` with
-  `new Blob(…)` and `URL.createObjectURL(…)`. This stays in memory: nothing is
-  downloaded or written to the disk.
-
-The modules are taken unchanged from the npm packages in `package-lock.json` by
-`scripts/build.mjs`, and builds from the same source are identical, so you can
-check `main.js` by building it yourself. The modules are unpacked only when an
-image is converted, so they don't slow down the start of Obsidian.
+The first three make up most of `main.js`; see
+[how they are packed](CONTRIBUTING.md#what-is-in-mainjs).
 
 Where the system can read HEIC, TIFF, or JPEG XL images itself, as on iPhones,
 it does; the built-in libraries are used everywhere else.
@@ -355,9 +333,9 @@ libheif, are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - If a large photo fails to convert on a phone, or Obsidian restarts meanwhile,
   the phone most likely had too little memory for it. Systems limit how much
   memory an app may use, and converting takes about 1 GB for a 24-megapixel
-  photo and 2 GB for a 48-megapixel one. Turn on **Limit image size**: the smaller the
-  image, the less memory it needs. The original stays in the note. On a computer,
-  this happens with images of more than about 60 megapixels.
+  photo and 2 GB for a 48-megapixel one. Turn on **Limit image size**: the
+  smaller the image, the less memory it needs. The original stays in the note.
+  On a computer, this happens with images of more than about 60 megapixels.
 - If dragging an image from a file manager pastes a `file:///` address, make
   sure **Copy dragged images (file:/// links)** is on and the mode isn't
   **Off**.

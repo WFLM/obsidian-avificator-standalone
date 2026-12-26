@@ -20,7 +20,7 @@ class FakeWorker implements WorkerLike {
   }
 }
 
-const IMAGE: RgbaImage = { data: new Uint8ClampedArray(4), width: 1, height: 1 };
+const IMAGE: RgbaImage = { data: new Uint8ClampedArray(4), width: 1, height: 1, colourSpace: "srgb" };
 const OPTIONS = { quality: 80, speed: 8 };
 
 Object.assign(globalThis, { window: globalThis });

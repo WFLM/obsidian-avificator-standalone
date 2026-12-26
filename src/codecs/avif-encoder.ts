@@ -1,7 +1,7 @@
 import avifEncoderFactory from "@jsquash/avif/codec/enc/avif_enc.js";
 import { defaultOptions } from "@jsquash/avif/meta.js";
 import { colourBoxes } from "../image/boxes";
-import type { AvifOptions, RgbaImage } from "./codec-types";
+import type { AvifOptions, ColourSpace, RgbaImage } from "./codec-types";
 import { moduleLoader } from "./embedded-modules";
 
 // About what the encoder needs for an image, as measured, with some to spare.
@@ -9,17 +9,23 @@ function memoryFor({ width, height }: RgbaImage, speed: number): number {
   return 20_000_000 + width * height * (speed < 6 ? 50 : 34);
 }
 
+// Numbers of the colour box, from ITU-T H.273.
+const PRIMARIES: Record<ColourSpace, number> = { srgb: 1, "display-p3": 12 };
+const SRGB_TRANSFER = 13;
+
 // The encoder leaves the colour space unspecified, and some viewers then
-// guess. Primaries 1 and transfer 13 are sRGB, as ImageMagick writes.
-function tagAsSrgb(avif: Uint8Array): void {
+// guess. Both spaces have the same transfer.
+function nameColourSpace(avif: Uint8Array, colourSpace: ColourSpace): void {
   for (const { kind, content } of colourBoxes(avif)) {
-    if (kind === "nclx" && content.length >= 4) content.set([0, 1, 0, 13]);
+    if (kind === "nclx" && content.length >= 4) {
+      content.set([0, PRIMARIES[colourSpace], 0, SRGB_TRANSFER]);
+    }
   }
 }
 
 export async function encodeAvif(image: RgbaImage, options: AvifOptions): Promise<Uint8Array> {
-  // The single-threaded build: the multithreaded one needs SharedArrayBuffer,
-  // which Obsidian pages don't have.
+  // The single-threaded build: the multithreaded one shares memory between
+  // workers, which browsers allow only to isolated pages, and Obsidian's isn't.
   const encoder = await avifEncoderFactory({
     noInitialRun: true,
     instantiateWasm: await moduleLoader("avif", memoryFor(image, options.speed)),
@@ -43,6 +49,6 @@ export async function encodeAvif(image: RgbaImage, options: AvifOptions): Promis
       `can't encode ${image.width}×${image.height} pixels; a size limit in the settings may help`
     );
   }
-  tagAsSrgb(output);
+  nameColourSpace(output, image.colourSpace);
   return output;
 }

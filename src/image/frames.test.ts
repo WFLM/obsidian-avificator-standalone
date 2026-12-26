@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { multiFrameKind } from "./frames";
-import { PNG_SIGNATURE, ascii, box, bytes, fixture, int32, pngChunk, zeros } from "../test-files";
+import { PNG_SIGNATURE, ascii, box, bytes, fixture, int32, pngChunk, riff, zeros } from "../test-files";
 
 const int16 = (value: number): number[] => [value >> 8, value & 255];
 const hex = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "hex"));
@@ -32,13 +32,6 @@ void test("counts the images of a GIF", () => {
   assert.equal(multiFrameKind(gif(GIF_FRAME)), null);
   assert.equal(multiFrameKind(gif(GIF_FRAME, GIF_COMMENT, GIF_FRAME)), "animated");
 });
-
-const riff = (...chunks: [string, number[]][]): Uint8Array => {
-  const body = chunks.flatMap(([type, data]) => [
-    ...ascii(type), ...int32(data.length).reverse(), ...data, ...zeros(data.length % 2),
-  ]);
-  return bytes("RIFF", int32(body.length + 4).reverse(), "WEBP", body);
-};
 
 void test("counts the frames of a WebP", () => {
   assert.equal(multiFrameKind(riff(["VP8 ", zeros(9)])), null);

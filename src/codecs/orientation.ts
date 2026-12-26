@@ -15,7 +15,7 @@ const STEPS: Record<number, (w: number, h: number) => [start: number, column: nu
 // Turns the stored pixels upright, as EXIF orientation 1 to 8 says; other
 // values leave the image as is.
 export function applyOrientation(image: RgbaImage, orientation: number): RgbaImage {
-  const { width, height } = image;
+  const { width, height, colourSpace } = image;
   const steps = STEPS[orientation]?.(width, height);
   if (!steps) return image;
 
@@ -31,5 +31,5 @@ export function applyOrientation(image: RgbaImage, orientation: number): RgbaIma
     let from = start + y * row;
     for (let x = 0; x < outWidth; x++, from += column) out[index++] = pixels[from] ?? 0;
   }
-  return { data, width: outWidth, height: outHeight };
+  return { data, width: outWidth, height: outHeight, colourSpace };
 }

@@ -26,7 +26,7 @@ async function encode(alpha: number) {
   const data = new Uint8ClampedArray(40 * 30 * 4).map((_, index) =>
     index % 4 === 3 ? alpha : (index * 7) % 256
   );
-  return await encodeAvif({ data, width: 40, height: 30 }, { quality: 80, speed: 8 });
+  return await encodeAvif({ data, width: 40, height: 30, colourSpace: "srgb" }, { quality: 80, speed: 8 });
 }
 
 for (const [kind, alpha] of [

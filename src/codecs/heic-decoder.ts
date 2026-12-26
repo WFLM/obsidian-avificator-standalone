@@ -1,8 +1,8 @@
 import libheifFactory from "libheif-js/libheif-wasm/libheif.js";
-import { isDisplayP3, isProfile, mainColourBox } from "../image/heic-colours";
+import { heifProfile } from "../image/heic-colours";
 import type { RgbaImage } from "./codec-types";
 import { moduleLoader } from "./embedded-modules";
-import { DISPLAY_P3, convertToSrgb, readProfile, type RgbProfile } from "./icc";
+import { colourSpaceFor, convertColours } from "./icc";
 import { divideByAlpha } from "./premultiplied";
 
 // The parts of libheif-js used here; its own types don't cover the
@@ -91,8 +91,8 @@ export async function decodeHeic(data: Uint8Array): Promise<RgbaImage> {
         pixels.set(channel.data.subarray(start, start + width * 4), row * width * 4);
       }
       if (primary.is_premultiplied_alpha()) divideByAlpha(pixels, 255);
-      if (profile) convertToSrgb(pixels, profile);
-      return { data: pixels, width, height };
+      if (profile) convertColours(pixels, profile);
+      return { data: pixels, width, height, colourSpace: colourSpaceFor(profile) };
     } finally {
       heif.heif_image_release(decoded.image);
     }
@@ -100,13 +100,4 @@ export async function decodeHeic(data: Uint8Array): Promise<RgbaImage> {
     for (const image of images) image.free();
     if (decoder.decoder) heif.heif_context_free(decoder.decoder);
   }
-}
-
-// iPhone photos carry a Display P3 profile; other files may name the colour
-// space by numbers. null means sRGB, or a space close to it.
-export function heifProfile(data: Uint8Array): RgbProfile | null {
-  const box = mainColourBox(data);
-  if (!box) return null;
-  if (isProfile(box)) return readProfile(box.content, true);
-  return isDisplayP3(box) ? DISPLAY_P3 : null;
 }
